@@ -8,6 +8,8 @@
 
 #include <filesystem>
 
+#include "achievement_names.h"
+
 void CvhdInstallDroppedPackages(const std::filesystem::path& install_dir, const std::filesystem::path& game,
                                 const std::filesystem::path& user, const std::filesystem::path& update);
 
@@ -28,6 +30,9 @@ class CvhdApp : public rex::ReXApp {
     return std::unique_ptr<CvhdApp>(new CvhdApp(ctx, "cvhd",
         PPCImageConfig));
   }
+
+  // achievements/names.toml beside the runtime's unlock file (PortZone).
+  void OnPostLaunchModule(rex::system::XThread*) override { achievement_names::Write(); }
 
   // Override virtual hooks for customization:
   // void OnPostInitLogging() override {}
