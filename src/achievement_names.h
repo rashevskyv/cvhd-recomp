@@ -88,9 +88,11 @@ inline void Write() {
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     out << text.str();
-    if (!out.good()) {
+    out.close();  // the last bytes reach the SD card here: a full card shows only after close
+    if (!out) {
       REXSYS_WARN("[achievements] could not write {}", tmp.string());
-      return;
+      std::filesystem::remove(tmp, ec);
+      return;  // the old names.toml stays
     }
   }
   std::filesystem::remove(path, ec);
