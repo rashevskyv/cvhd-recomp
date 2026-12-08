@@ -1973,3 +1973,38 @@ edit('src/system/kernel_state.cpp', [
      '    auto [it, inserted] = loading_paths_.emplace(path);' + NL),
 ])
 print('changed (34):', *changed, sep=NL + '  ')
+
+# --- 35. Unload finds the recompiled module it loaded (runtime). path() is the resolved \Device\... form, which no
+# registry key matches: UnloadUserModule never unregistered the module, so the next load of the same DLL was refused
+# ("already loaded; refusing duplicate load", then a call to guest address 0; issue 1, the second chapter load), and
+# edit 34's compare never matched either. The key of each load is now kept per module. ------------------------------
+edit('src/system/kernel_state.cpp', [
+    ('#include <string>' + NL,
+     '#include <string>' + NL + '#include <unordered_map>' + NL),
+    ('object_ref<UserModule> KernelState::LoadUserModule(',
+     '// cvhd-recomp: registry key of each loaded recompiled module, guarded by the global lock.' + NL +
+     'static std::unordered_map<const UserModule*, std::string> g_recomp_keys;' + NL + NL +
+     'object_ref<UserModule> KernelState::LoadUserModule('),
+    ('    if (FindRecompiledModule(path)) {' + NL +
+     '      const auto key = NormalizeGuestPath(path);' + NL +
+     '      for (auto& existing_module : user_modules_) {' + NL +
+     '        if (NormalizeGuestPath(existing_module->path()) == key) {' + NL,
+     '    if (auto again = FindRecompiledModule(path)) {' + NL +
+     '      for (auto& existing_module : user_modules_) {' + NL +
+     '        auto key_it = g_recomp_keys.find(existing_module.get());' + NL +
+     '        if (key_it != g_recomp_keys.end() && key_it->second == again->guest_path) {' + NL),
+    ('          wired_recomp = true;' + NL,
+     '          wired_recomp = true;' + NL + '          g_recomp_keys[module.get()] = lib_key;' + NL),
+    ('    auto recomp = FindRecompiledModule(module->path());' + NL +
+     '    if (recomp) {' + NL +
+     '      const std::string& key = recomp->guest_path;' + NL,
+     '    auto key_it = g_recomp_keys.find(module.get());' + NL +
+     '    if (key_it != g_recomp_keys.end()) {' + NL +
+     '      const std::string key = key_it->second;' + NL +
+     '      g_recomp_keys.erase(key_it);' + NL),
+    ('      if (!recomp->shared_lib_name.empty()) {' + NL +
+     '        auto lib_it = module_libraries_.find(key);' + NL,
+     '      {' + NL +
+     '        auto lib_it = module_libraries_.find(key);' + NL),
+])
+print('changed (35):', *changed, sep=NL + '  ')
