@@ -61,7 +61,6 @@ extern "C" void rex_nx_waited_add(unsigned long long ticks);  // switch_nx.cpp: 
 #endif
 extern "C" volatile int rex_nx_vblank_divider;  // SDK graphics_system.cpp (sdk-edits rule 31): vblanks per guest vblank interrupt
 #ifdef CVHD_DK_GL
-volatile int rex_nx_vblank_divider = 1;
 volatile unsigned rex_nx_swaps = 0;  // no switch_nx.cpp on the Linux test host
 volatile double rex_nx_main_busy_ms = 0;
 extern "C" void rex_nx_waited_add(unsigned long long) {}
@@ -178,7 +177,6 @@ struct HostImage {
   bool is_depth = false;
   uint32_t flags = 0;         // gh: the layout flags (a recycled image must match)
   bool from_resolve = false;  // host-native channels: the fetch swizzle is not applied
-  bool reversed_channels = false;  // the format stores the Xenos channels in reverse order (4-4-4-4)
   uint32_t content_serial = 0;  // the draw serial when the contents were set (upload or resolve); 0 = never
   uint64_t mem_hash = 0;        // Linux (no dirty bytes): hash of the guest memory when the contents were set
   uint32_t mem_bytes = 0;       // ... over this many bytes (the same range at every later check)
@@ -307,19 +305,19 @@ bool VertexAttribOf(const ParsedVertexFetchInstruction::Attributes& a, DkVtxAttr
     case VF::k_32_32_FLOAT: size = DkVtxAttribSize_2x32; type = DkVtxAttribType_Float; return true;
     case VF::k_32_32_32_FLOAT: size = DkVtxAttribSize_3x32; type = DkVtxAttribType_Float; return true;
     case VF::k_32_32_32_32_FLOAT: size = DkVtxAttribSize_4x32; type = DkVtxAttribType_Float; return true;
-    case VF::k_10_11_11: case VF::k_11_11_10: size = DkVtxAttribSize_11_11_10; type = DkVtxAttribType_Float; return true;
+    // Normalized or integer fields; Maxwell's 11:11:10 attribute is the float one. The shader gets the raw word
+    // and unpacks it (PACKED_FIELDS in tools/xenos2glsl.py).
+    case VF::k_10_11_11: case VF::k_11_11_10: size = DkVtxAttribSize_1x32; type = DkVtxAttribType_Uint; return true;
     default: return false;
   }
 }
 
-// Guest texture format -> deko3d format. The packed 16-bit formats need care: deko3d names its formats
-// by memory bit order, most significant field first (format_traits.inc in libdeko3d): RGBA4, RGB565 and
-// RGB5A1 keep R in the low bits; the Xenos packs R in the high bits (R5G6B5, A1R5G5B5 with R at 14:10) and
-// that is the BGR565 / BGR5A1 pair. Xenos 4-4-4-4 is R:G:B:A from the top nibble; deko3d's only 4-bit
-// format has the reverse order, so its channels are reversed in the view swizzle (`reversed`).
-bool TextureFormatOf(xenos::TextureFormat f, DkImageFormat& out, bool& reversed) {
+// Guest texture format -> deko3d format. A Xenos format's component x is in its low bits, and the fetch constant's
+// swizzle maps the components to R, G, B, A (D3DFMT_A1R5G5B5 textures have swizzle 60A = zyxw). The view applies
+// that swizzle, so the host format must keep the guest's component order: R in the low bits, which is RGBA4 /
+// RGB565 / RGB5A1 in libdeko3d (format_traits.inc). The BGR formats swap red and blue a second time.
+bool TextureFormatOf(xenos::TextureFormat f, DkImageFormat& out) {
   using TF = xenos::TextureFormat;
-  reversed = false;
   switch (f) {
     case TF::k_8_8_8_8: case TF::k_8_8_8_8_A: out = DkImageFormat_RGBA8_Unorm; return true;
     case TF::k_8: case TF::k_8_A: case TF::k_8_B: out = DkImageFormat_R8_Unorm; return true;
@@ -329,9 +327,9 @@ bool TextureFormatOf(xenos::TextureFormat f, DkImageFormat& out, bool& reversed)
     case TF::k_DXT4_5: out = DkImageFormat_RGBA_BC3; return true;
     case TF::k_DXN: out = DkImageFormat_RG_BC5_Unorm; return true;
     case TF::k_DXT5A: out = DkImageFormat_R_BC4_Unorm; return true;
-    case TF::k_4_4_4_4: out = DkImageFormat_RGBA4_Unorm; reversed = true; return true;
-    case TF::k_5_6_5: out = DkImageFormat_BGR565_Unorm; return true;
-    case TF::k_1_5_5_5: out = DkImageFormat_BGR5A1_Unorm; return true;
+    case TF::k_4_4_4_4: out = DkImageFormat_RGBA4_Unorm; return true;
+    case TF::k_5_6_5: out = DkImageFormat_RGB565_Unorm; return true;
+    case TF::k_1_5_5_5: out = DkImageFormat_RGB5A1_Unorm; return true;
     case TF::k_16_16_16_16_FLOAT: out = DkImageFormat_RGBA16_Float; return true;
     case TF::k_16_16_16_16: out = DkImageFormat_RGBA16_Unorm; return true;
     case TF::k_32_FLOAT: out = DkImageFormat_R32_Float; return true;
@@ -567,7 +565,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     bool writes_depth = dc.z_enable && dc.z_write_enable;
     if (!writes_color && !writes_depth && !dc.stencil_enable) { skipped_++; return true; }
     if (IsClearDraw(vs, ps, prim_type)) return ClearDraw(index_count, mode);
-    if (!vs->loaded || !ps->loaded) { missing_draws_++; return true; }
+    if (!vs->loaded || !ps->loaded) { missing_draws_++; frame_missing_++; return true; }
     DkPrimitive prim;
     bool rects;
     if (!PrimitiveOf(prim_type, prim, rects)) { LogOnce("prim", "unsupported primitive type %u", uint32_t(prim_type)); skipped_++; return true; }
@@ -651,14 +649,6 @@ class Deko3dCommandProcessor : public CommandProcessor {
       HostImage* tex = TextureImage(f, info, fetch);
       if (!tex) { textures_ok = false; continue; }  // e.g. the staging ring is full this frame: draw next frame
       uint32_t swizzle = tex->from_resolve ? 0 : fetch.swizzle;
-      if (swizzle && tex->reversed_channels) {
-        uint32_t r = 0;
-        for (uint32_t i = 0; i < 4; i++) {
-          uint32_t c = (swizzle >> (3 * i)) & 7;
-          r |= (c < 4 ? 3 - c : c) << (3 * i);
-        }
-        swizzle = r;
-      }
       uint32_t slot = DescriptorFor(f, tex, swizzle);
       if (slot == UINT32_MAX) { textures_ok = false; continue; }
       uint32_t sampler = SamplerIndex(fetch, tb.fetch_instr);
@@ -940,7 +930,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (trace_frame || (dump_images_ && (swaps_ + 1 == 120 || swaps_ + 1 == 600 || swaps_ + 1 == 2400))) {
       auto queue_dump = [&](const char* what, HostImage* img) {
         if (!img) return;
-        const bool is16 = img->format == DkImageFormat_BGR5A1_Unorm || img->format == DkImageFormat_R16_Unorm || img->format == DkImageFormat_BGR565_Unorm;
+        const bool is16 = img->format == DkImageFormat_RGB5A1_Unorm || img->format == DkImageFormat_R16_Unorm || img->format == DkImageFormat_RGB565_Unorm;
         uint32_t bytes = img->width * img->height * (is16 ? 2 : 4);
         uint32_t off = f.staging.Alloc(bytes, 0x1000);
         if (off == UINT32_MAX) return;
@@ -951,7 +941,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
         dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
         dkCmdBufCopyImageToBuffer(cmd, &v, &r, &cb, 0);
         char name[96];
-        const char* tag = img->format == DkImageFormat_BGR5A1_Unorm ? " [1555]" : img->format == DkImageFormat_R16_Unorm ? " [r16]" : img->format == DkImageFormat_BGR565_Unorm ? " [565]" : "";
+        const char* tag = img->format == DkImageFormat_RGB5A1_Unorm ? " [1555]" : img->format == DkImageFormat_R16_Unorm ? " [r16]" : img->format == DkImageFormat_RGB565_Unorm ? " [565]" : "";
         std::snprintf(name, sizeof(name), "%s%s %ux%u", what, tag, img->width, img->height);
         dumps.emplace_back(name, off);
       };
@@ -1535,8 +1525,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
 
   HostImage* TextureImage(Frame& f, const TextureInfo& info, const xenos::xe_gpu_texture_fetch_t& fetch) {
     DkImageFormat format;
-    bool reversed;
-    if (!TextureFormatOf(info.format, format, reversed)) {
+    if (!TextureFormatOf(info.format, format)) {
       LogOnce((std::string("tfmt ") + info.format_info()->name).c_str(), "unsupported texture format %s", info.format_info()->name);
       return nullptr;
     }
@@ -1547,8 +1536,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     const uint32_t base = src.address;
     HostImage* img = GuestImage(f, base, src.width, src.height, format, false);
     if (!img) return nullptr;
-    if (img->checked_serial == serial_) return img;
-    img->reversed_channels = reversed;  // already checked for this draw
+    if (img->checked_serial == serial_) return img;  // already checked for this draw
     img->checked_serial = serial_;
     // Never filled, or written by the guest (or a file read) after the upload / resolve that filled it.
     if (img->content_serial && !MemoryChanged(*img, base, src.bytes)) return img;

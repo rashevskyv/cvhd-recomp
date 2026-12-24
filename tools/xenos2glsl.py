@@ -6,7 +6,8 @@ its translator_disasm.cpp. Only what the game's shaders use is implemented; anyt
 with a clear message so the gap is visible (docs/native-renderer-plan.md, M2).
 
 Interface of the generated GLSL (the deko3d backend relies on it):
-  vertex:   layout(location = a) in vec4 in_a      one per vfetch, in instruction order; the
+  vertex:   layout(location = a) in vec4 in_a      one per vfetch, in instruction order (uint for the
+            10_11_11 and 11_11_10 formats: the raw word, unpacked in the shader); the
             sidecar JSON lists (slot, offset, format, stride, signed, integer) per attribute;
             binding 0 = uniform Consts { vec4 c[256]; } (the ALU constants c0..c255);
             binding 1 = uniform Sys (ndc_scale, ndc_offset, alpha test, bool constants);
@@ -37,6 +38,8 @@ TWO_COMPONENT_SCALAR = {'adds', 'muls', 'maxs', 'mins', 'subs', 'maxas', 'maxasf
 TWO_OPERAND_SCALAR = {'mulsc', 'addsc', 'subsc'}  # a constant and a register
 REPLICATED = {'dp4', 'dp3', 'dp2add', 'max4', 'setp_eq_push', 'setp_ne_push', 'setp_gt_push', 'setp_ge_push',
               'kill_eq', 'kill_gt', 'kill_ge', 'kill_ne'}
+# Vertex formats bound as one raw uint and unpacked in the shader: (first bit, width) of x, y, z (spirv_translator_fetch.cpp).
+PACKED_FIELDS = {'FMT_10_11_11': ((0, 11), (11, 11), (22, 10)), 'FMT_11_11_10': ((0, 10), (10, 11), (21, 11))}
 
 
 class Translator:
@@ -49,7 +52,8 @@ class Translator:
         self.attrs = []       # vertex attributes: dict(slot, offset, format, stride, signed, integer)
         self.textures = {}    # slot -> dimension ('2D', '1D', '3D', 'Cube')
         self.max_reg = -1
-        self.reads_before_write = set()
+        self.reads_before_write = set()  # a pixel shader's inputs ...
+        self.interpolators = set()       # ... without the pixel position register (see generate)
         self.written = {}     # register index -> components written so far (per component: `r0.z = ...`
                               # before `tfetch2D r0, r0.xy` must not hide the interpolator in r0.xy)
         self.exports = set()  # 'oPos', 'o0'.., 'oC0'.., 'oPts', 'oDepth'
@@ -68,10 +72,12 @@ class Translator:
     def note_reg(self, idx):
         self.max_reg = max(self.max_reg, idx)
 
-    def reg_read(self, idx, comps):
+    def reg_read(self, idx, comps, is_abs=False):
         self.note_reg(idx)
         if not set(comps) <= self.written.get(idx, set()):
             self.reads_before_write.add(idx)
+            if not (is_abs and set(comps) == set('xy')):
+                self.interpolators.add(idx)
 
     def reg_write(self, idx, comps):
         self.note_reg(idx)
@@ -117,7 +123,7 @@ class Translator:
         elif len(swz) == 2:
             swz = swz  # two-component scalar operand
         if kind == 'r':
-            self.reg_read(idx, swz[:count] if count in (1, 2) else swz[:4])
+            self.reg_read(idx, swz[:count] if count in (1, 2) else swz[:4], bool(is_abs))
             base = 'r%d' % idx
         elif relative:
             base = 'c[%d + aL]' % idx
@@ -190,6 +196,18 @@ class Translator:
         }
         self.attrs.append(attr)
         var = 'in_%d' % attr['index']
+        if attr['format'] in PACKED_FIELDS:
+            # Maxwell has no normalized 11:11:10 attribute (only the float one): the backend binds the raw word.
+            fields = PACKED_FIELDS[attr['format']]
+            word = '%s(%s)' % ('int' if attr['signed'] else 'uint', var)
+            unpack = 'vec3(%s)' % ', '.join('bitfieldExtract(%s, %d, %d)' % (word, o, n) for o, n in fields)
+            if not attr['integer']:
+                scale = ', '.join('%d.0' % ((1 << (n - 1 if attr['signed'] else n)) - 1) for _, n in fields)
+                unpack += ' / vec3(%s)' % scale
+                if attr['signed']:
+                    unpack = 'max(%s, vec3(-1.0))' % unpack
+            self.body.append('vec4 u_%d = vec4(%s, 1.0);' % (attr['index'], unpack))
+            var = 'u_%d' % attr['index']
         self.body.extend(self.write_masked(target, comps, var, False))
 
     def emit_fetch_texture(self, op, rest):
@@ -523,10 +541,11 @@ class Translator:
             # (hcu-switch: otherwise a LEQUAL test fails, missing meshes and z-fighting).
             out.append('invariant gl_Position;')
             for a in self.attrs:
-                out.append('layout(location = %d) in vec4 in_%d;  // vf%d offset %d %s' % (
-                    a['index'], a['index'], a['slot'], a['offset_words'], a['format']))
+                out.append('layout(location = %d) in %s in_%d;  // vf%d offset %d %s' % (
+                    a['index'], 'uint' if a['format'] in PACKED_FIELDS else 'vec4', a['index'], a['slot'],
+                    a['offset_words'], a['format']))
         else:
-            for k in sorted(self.reads_before_write):
+            for k in sorted(self.interpolators):
                 out.append('layout(location = %d) in vec4 i_%d;' % (k, k))
             for slot in sorted(self.textures):
                 out.append('layout(binding = %d) uniform sampler%s tf_%d;' % (slot, self.textures[slot], slot))
@@ -542,8 +561,12 @@ class Translator:
                 out.append('layout(location = %d) out vec4 oC_%d;' % (k, k))
         out.append('void main() {')
         for i in range(self.max_reg + 1):
-            if self.stage == 'frag' and i in self.reads_before_write:
+            if self.stage == 'frag' and i in self.interpolators:
                 out.append(ind + 'vec4 r%d = i_%d;' % (i, i))
+            elif self.stage == 'frag' and i in self.reads_before_write:
+                # The generated pixel position (vPos): no vertex shader exports it. Its sign bits hold the facing and the
+                # primitive type, so the compiler reads |r.xy|: an input read only that way is the position.
+                out.append(ind + 'vec4 r%d = vec4(floor(gl_FragCoord.xy), 0.0, 0.0);' % i)
             else:
                 out.append(ind + 'vec4 r%d = vec4(0.0);' % i)
         for e in sorted(self.exports):
@@ -635,7 +658,7 @@ class Translator:
             'name': self.name, 'stage': self.stage,
             'attributes': self.attrs if self.stage == 'vert' else [],
             'textures': {str(k): v for k, v in sorted(self.textures.items())},
-            'interpolators': interps, 'inputs': sorted(self.reads_before_write) if self.stage == 'frag' else [],
+            'interpolators': interps, 'inputs': sorted(self.interpolators) if self.stage == 'frag' else [],
             'colors': colors, 'has_jump': self.has_jump, 'uses_bools': self.uses_bools, 'kill': self.has_kill,
         }
         return '\n'.join(out) + '\n', meta

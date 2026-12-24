@@ -770,6 +770,7 @@ DkCmdList dkCmdBufFinishList(DkCmdBuf c) {
   return reinterpret_cast<DkCmdList>(list);
 }
 void dkCmdBufBarrier(DkCmdBuf, DkBarrier, uint32_t) {}
+void dkCmdBufReportCounter(DkCmdBuf, DkCounter, DkGpuAddr) {}  // no GPU time on the test host: the timestamps stay 0
 
 void dkCmdBufBindShaders(DkCmdBuf c, uint32_t stageMask, DkShader const* const shaders[], uint32_t n) {
   std::vector<const DkShader*> list(shaders, shaders + n);

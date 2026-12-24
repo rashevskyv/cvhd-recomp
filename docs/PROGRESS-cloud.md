@@ -24,7 +24,7 @@ The Eden checks are listed in `docs/EDEN-CHECKLIST.md`.
 | thin letters dropped in text | filters came from the fetch constant only. The shader's tfetch instruction can override them. | fixed: `SamplerIndex` follows the SDK's Vulkan backend. The menu text is complete on Linux. |
 | mirrored "Loading." | only repeat and clamp were mapped | fixed: all eight Xenos clamp modes map as in the Vulkan backend. Needs an Eden look. |
 | colour noise at the edges | new render targets and resolve images held old pool memory | fixed: they start cleared. Needs an Eden look. |
-| red/blue swapped 16-bit textures | deko3d RGB565/RGB5A1 put R in the low bits. Xenos puts it in the high bits. | fixed: BGR565/BGR5A1, 4-4-4-4 reversed. No such texture seen yet at the menu. |
+| red/blue swapped 16-bit textures | the fix of this session was the fault: the fetch swizzle already swaps red and blue | fixed on 2026-12-24: RGB565/RGB5A1/RGBA4 (CLAUDE.md Findings). |
 | one translated shader missing at the popup | PS 4AF443BC48F62D38 had no DKSH | translates now (glslang accepts it). Needs the DKSH build. |
 
 ## Left column shows the same card six times

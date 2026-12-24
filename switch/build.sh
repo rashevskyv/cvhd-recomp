@@ -54,6 +54,8 @@ python3 "$SRC/tools/nro_nacp.py" "$BUILD/cvhd.nro" "$VERSION"
 # shaders as DKSH next to the NRO in $BUILD/stage/ (switch/eden-deko3d.ps1 copies it to Eden's SD,
 # deploy.sh to the console). The game's shaders come from the trace backend's --dump_shaders
 # directory ($CVHD_SHADER_DUMPS, default /root/cvhd/shaders_trace) through tools/xenos2glsl.py + uam.
+# The backend skips a draw whose shader is not there, and a trace only has the shaders of the scenes it saw:
+# tools/shader_arc.py adds every pixel shader of the game's data/arc/shader.arc to the same directory (issue #3).
 STAGE=$BUILD/stage
 rm -rf "$STAGE"
 mkdir -p "$STAGE/shaders"
