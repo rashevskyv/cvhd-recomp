@@ -2254,3 +2254,6 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   4096 16384 32768 99999). The hook repeats the call: menu SUBWEAPON EXP X1/X2/X5/X10 (`subweapon_exp` in settings.txt),
   cvar `subweapon_exp` on PC, default 1. Linux host, Jonathan's knife on an Axe Armor: +1 per hit at 1, +5 per hit at 5,
   20 points = LV. 2 in the Offensive Gear page.
+- **Build 0.319.5c4eeb4** (not run on a console yet): `/root/cvhd/stage_0.319.5c4eeb4`, NRO SHA-1
+  9fb7fe9caaadc81bb73fd2c7fddb29243d99879b, 59 files in `shaders/`. The fix for #3 is in `shaders/` and in the NRO:
+  copy both. The codegen step needs `out/linux-amd64/Release/rexglue` in the SDK (a link to `../rexglue` now).
