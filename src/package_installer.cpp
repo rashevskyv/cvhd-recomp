@@ -58,16 +58,17 @@ bool CopyOut(rex::filesystem::Entry* entry, const fs::path& dst) {
   }
   std::vector<uint8_t> buf(1 << 20);
   size_t offset = 0;
-  for (;;) {
+  bool ok = true;  // a full SD card: the package must stay in install/
+  while (ok) {
     size_t got = 0;
     in->ReadSync(std::span<uint8_t>(buf.data(), buf.size()), offset, &got);
     if (got == 0) break;
-    std::fwrite(buf.data(), 1, got, out);
+    ok = std::fwrite(buf.data(), 1, got, out) == got;
     offset += got;
   }
-  std::fclose(out);
+  ok &= std::fclose(out) == 0;
   in->Destroy();
-  return true;
+  return ok && offset == entry->size();
 }
 
 // Every file of the package, with its path inside the package ("data/sound/x.xwb").
@@ -148,8 +149,8 @@ void CvhdInstallDroppedPackages(const fs::path& install_dir, const fs::path& gam
     }
     device.reset();  // closes the package file: Windows cannot move an open file to done/
     if (!ok) {
-      std::printf("[install] %s: %s FAILED (write error), package left in place\n", pkg.filename().string().c_str(),
-                  what.c_str());
+      std::printf("[install] %s: %s FAILED (read or write error, or the disk is full), package left in place\n",
+                  pkg.filename().string().c_str(), what.c_str());
       continue;
     }
     fs::create_directories(install_dir / "done", ec);
