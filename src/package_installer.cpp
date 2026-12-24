@@ -131,9 +131,9 @@ void CvhdInstallDroppedPackages(const fs::path& install_dir, const fs::path& gam
       fs::create_directories(header.parent_path(), ec);
       if (FILE* h = std::fopen(header.string().c_str(), "wb")) {
         const uint32_t licence = 0xFFFFFFFFu;
-        std::fwrite(&data, 1, sizeof(data), h);
-        std::fwrite(&licence, 1, sizeof(licence), h);
-        std::fclose(h);
+        ok &= std::fwrite(&data, sizeof(data), 1, h) == 1;
+        ok &= std::fwrite(&licence, sizeof(licence), 1, h) == 1;
+        ok &= std::fclose(h) == 0;
       } else {
         ok = false;
       }
@@ -154,6 +154,7 @@ void CvhdInstallDroppedPackages(const fs::path& install_dir, const fs::path& gam
       continue;
     }
     fs::create_directories(install_dir / "done", ec);
+    fs::remove(install_dir / "done" / pkg.filename(), ec);  // Horizon's rename does not replace a file
     fs::rename(pkg, install_dir / "done" / pkg.filename(), ec);
     std::printf("[install] %s: %s, %zu files%s\n", pkg.filename().string().c_str(), what.c_str(), count,
                 ec ? " (could not move it to done/)" : ", package moved to done/");

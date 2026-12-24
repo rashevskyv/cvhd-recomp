@@ -378,11 +378,11 @@ class Translator:
         n = self.tmp_counter()
         if vres:
             stmts.append('vec4 v%d = %s;' % (n, vres[2]))
-        if sres:
-            stmts.append('float s%d = %s;' % (n, sres[2]))
+        # Before the scalar result: the setp_* results are written in terms of the new p0 (ucode.h).
         if self.extra_pred:
             stmts.append(self.extra_pred)
         if sres:
+            stmts.append('float s%d = %s;' % (n, sres[2]))
             stmts.append('ps = s%d;' % n)
         if vres:
             stmts.extend(self.write_masked(vres[0], vres[1], 'v%d' % n, False))

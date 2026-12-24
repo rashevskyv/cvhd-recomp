@@ -2231,6 +2231,11 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 - `tools/xenos2glsl.py`: the pixel position input (`|r.xy|` of a register that no VS exports = `gl_FragCoord`: the dither
   and the camouflage), and 10_11_11 / 11_11_10 vertex data as signed normalized fields (Maxwell's 11:11:10 attribute is a
   float: the mask UV of VS 5211879D08E4F67E was wrong). The other 16 old shaders give byte-identical GLSL.
+- **Review: two of the new shaders were translated wrong** (PS BA04784EAC3E7919 and PS EBF4E36F198BDD19): `setp_inv`,
+  `setp_pop` and `setp_rstr` took their result from the old p0, so a nested predicate counter went wrong (later branches
+  did not run). Fixed in `emit_alu`: p0 first, then the result. Check: an own interpreter of the microcode text against the
+  GLSL, 3000 random inputs per shader, all 35 pixel shaders: these two differed before, none after. Vertex shaders were
+  not in that check. The scenes that use the two shaders are not known. **0.319.5c4eeb4 has the wrong DKSH of both.**
 - **Red and blue were swapped in every 16-bit texture** (blue "TARGET", cyan HUD frame, blue chapter maps, blue red-items of
   issue #1): the fetch swizzle 60A already gives RGB, the BGR565/BGR5A1 formats swapped it again. RGB565/RGB5A1/RGBA4 now.
 - **The Linux test host did not link since sdk-edits 31** (second `rex_nx_vblank_divider`; no `dkCmdBufReportCounter` in
@@ -2244,16 +2249,23 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 - **Open**: white squares at the treasure chests in the far view of chapter 3 (reporter's screenshot): not seen on the
   host, cause unknown.
 - **#2 DLC not loading: not a regression.** 0.316 loads DLC (62-63 modules in another user's log). The DLC is in
-  `sdmc:/switch/cvhd/user/`, next to the saves; the reporter deleted that folder, and installed packages move to
-  `install/done/` and are not installed again. Remedy: move them back to `install/` (README). The installer now also
-  leaves a package in `install/` when a write fails (it ignored a full SD card and moved the package to `done/`). Linux
-  test: TU + Simon + Ch09 installed, user/ deleted, packages moved back, installed again: both times the same files as the
-  November install; with a 6 MB tmpfs as user/ the package stays in `install/`.
-- **#4 subweapon experience**: `sub_8245D008(attacker, category, index)` is the only writer of the experience table (save +
-  4120 + (player * 50 + index + 2446) * 4); `sub_823CA6D8` = the level from the thresholds at 0x821D48BC (0 16 64 256 1024
-  4096 16384 32768 99999). The hook repeats the call: menu SUBWEAPON EXP X1/X2/X5/X10 (`subweapon_exp` in settings.txt),
+  `sdmc:/switch/cvhd/user/`, next to the saves, and installed packages move to `install/done/` and are not installed
+  again. The reporter's logs (issue #2) agree with "did a full reinstall and deleted my save data": 0.311 registers
+  `dll/shot/` modules in 9 runs; from the next 0.311 log on, and in 0.316, only `dllsoma.dll` and no `[install]` line. So
+  the DLC was gone before the update to 0.316. The logs do not show what is in `install/` and `done/`.
+  Remedy: move the packages back to `install/` (README). The installer now also leaves a package in `install/` when a
+  write fails (it ignored a full SD card and moved the package to `done/`), the `.header` file included, and replaces a
+  package of the same name in `done/` (Horizon's rename does not: a copied package stayed in `install/` and was installed
+  at every start). Linux test: TU + Simon + Ch09 installed, user/ deleted, packages moved back, installed again: both
+  times the same files as the November install; with a 6 MB tmpfs as user/ the package stays in `install/`; with a
+  simulated Horizon rename a copied package goes to `done/`. Not run on a console.
+- **#4 subweapon experience**: `sub_8245D008(attacker, category, index)` writes the experience table (save + 4120 +
+  (player * 50 + index + 2446) * 4; no other writer found). It adds 1 point per hit or more (a bonus of the player, a
+  factor from `sub_825928D0`), and each repeat computes that again; `sub_823CA6D8` = the level from the thresholds at
+  0x821D48BC (0 16 64 256 1024 4096 16384 32768 99999). The hook repeats the call: menu SUBWEAPON EXP X1/X2/X5/X10 (`subweapon_exp` in settings.txt),
   cvar `subweapon_exp` on PC, default 1. Linux host, Jonathan's knife on an Axe Armor: +1 per hit at 1, +5 per hit at 5,
   20 points = LV. 2 in the Offensive Gear page.
 - **Build 0.319.5c4eeb4** (not run on a console yet): `/root/cvhd/stage_0.319.5c4eeb4`, NRO SHA-1
   9fb7fe9caaadc81bb73fd2c7fddb29243d99879b, 59 files in `shaders/`. The fix for #3 is in `shaders/` and in the NRO:
   copy both. The codegen step needs `out/linux-amd64/Release/rexglue` in the SDK (a link to `../rexglue` now).
+  **Do not release this stage**: it was built before the review's fixes (two shaders, the installer). Build again.
