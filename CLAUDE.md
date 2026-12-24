@@ -983,8 +983,8 @@ screenshots).
   strips were point-sampled), all eight clamp modes are mapped as in the SDK's Vulkan backend, border colour
   white/black. 512 sampler descriptors.
 - **Formats**: deko3d names packed formats MSB first (`format_traits.inc`): RGB565/RGB5A1/RGBA4 have R in the low
-  bits, Xenos has R in the high bits: BGR565/BGR5A1 for 5-6-5 and 1-5-5-5, 4-4-4-4 through a reversed view
-  swizzle. BC4/BC5, RG16F, RG32F, RGBA32F, RGBA16 added.
+  bits. **Wrong until 2026-12-24** ("Xenos has R in the high bits", BGR565/BGR5A1, 4-4-4-4 reversed): red and blue were
+  swapped, because the fetch swizzle already swaps them (Findings 2026-12-24). BC4/BC5, RG16F, RG32F, RGBA32F, RGBA16 added.
 - **The six identical cards are correct**: empty player slots show the card back (an atlas entry at the top left
   of the DXT3 336x832 texture). **Noise at the edges**: new render targets and resolve images start cleared.
 - **Character DLLs** (`data/player_dll/dll*.dll`, XEX modules, one loaded per character; the default is Soma at
@@ -2214,3 +2214,41 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   folders, `game\default.xexp`; the exe ran 45 s. Archives: program files only (the packaging check plus a listing).
 - Asset SHA-1 (download read-back, all MATCH): switch.zip 94abfcdf0c317fbad0dc8b5a41e8a87a315b76f1, windows zip
   15c0c9e465efd3ba7472bd3bc3a1b59f919a345f, linux tar.gz 4424121b464d00cd9ccfb6d6ac1efbfc19cdf3de.
+
+### 2026-12-24: GitHub issues #2, #3, #4: missing shaders, red/blue swap, DLC gone after a clean install, subweapon exp
+
+- **#3 invisible platforms (chapter 3) and flying imps**: `[dk] no DKSH for ...` in the reporters' logs. The backend has
+  no run-time translation, a draw whose VS or PS has no DKSH is dropped, and the dumps came only from the traced scenes
+  (title + chapter 1: 17 shaders). PS CACE583D351B3024 + VS FD5A08101C2DF3DC = `dchd_normalmap` (bone platforms, red
+  background), PS 710F440F69C3087A + VS 27516F1D27D71784 = `dchd_opd_optcam` (the imps' camouflage), PS
+  785750281D127A34 + VS 6CFBDF850321F74E = `gs_model_default` (3D models, chapter 4).
+- **Fix: `tools/shader_arc.py`** (+ `tools/ucode_disasm.cpp`) writes the dumps from the game's own `data/arc/shader.arc`:
+  46 shaders now. Pixel shaders are stored as the GPU gets them; Direct3D binds the vertex declaration into the vfetch
+  instructions at run time, so a VS is rebuilt from a declaration table and must give a hash that a log has shown (the 26
+  old dump files that the archive has are byte-identical). New files are in `/root/cvhd/shaders_trace` (not in the repo).
+  Not covered: gs_model_skinning, gs_primitive, gs_packet, primitive, font, debug, the movie VS (declarations unknown).
+  A console that logs `no DKSH` leaves the ucode in `sdmc:/switch/cvhd/shaders/missing/`: ask for that folder.
+- `tools/xenos2glsl.py`: the pixel position input (`|r.xy|` of a register that no VS exports = `gl_FragCoord`: the dither
+  and the camouflage), and 10_11_11 / 11_11_10 vertex data as signed normalized fields (Maxwell's 11:11:10 attribute is a
+  float: the mask UV of VS 5211879D08E4F67E was wrong). The other 16 old shaders give byte-identical GLSL.
+- **Red and blue were swapped in every 16-bit texture** (blue "TARGET", cyan HUD frame, blue chapter maps, blue red-items of
+  issue #1): the fetch swizzle 60A already gives RGB, the BGR565/BGR5A1 formats swapped it again. RGB565/RGB5A1/RGBA4 now.
+- **The Linux test host did not link since sdk-edits 31** (second `rex_nx_vblank_divider`; no `dkCmdBufReportCounter` in
+  `dk_gl_shim.cpp`): both fixed.
+- **Before/after on that host** (deko3d backend over OpenGL, llvmpipe, Jonathan, chapter 3; a temporary hook
+  `sub_82225238` = 1 unlocked the chapters): before = black middle without platforms, blue "Target", and the log names the
+  same four hashes as the reporters' logs; after = platforms, red background, one imp drawn by the optcam pair, orange
+  "Target", gold HUD, no missing shader. Not tested: chapter 5 and 4, the DKSH versions on a console.
+- **Open**: white squares at the treasure chests in the far view of chapter 3 (reporter's screenshot): not seen on the
+  host, cause unknown.
+- **#2 DLC not loading: not a regression.** 0.316 loads DLC (62-63 modules in another user's log). The DLC is in
+  `sdmc:/switch/cvhd/user/`, next to the saves; the reporter deleted that folder, and installed packages move to
+  `install/done/` and are not installed again. Remedy: move them back to `install/` (README). The installer now also
+  leaves a package in `install/` when a write fails (it ignored a full SD card and moved the package to `done/`). Linux
+  test: TU + Simon + Ch09 installed, user/ deleted, packages moved back, installed again: both times the same files as the
+  November install; with a 6 MB tmpfs as user/ the package stays in `install/`.
+- **#4 subweapon experience**: `sub_8245D008(attacker, category, index)` is the only writer of the experience table (save +
+  4120 + (player * 50 + index + 2446) * 4); `sub_823CA6D8` = the level from the thresholds at 0x821D48BC (0 16 64 256 1024
+  4096 16384 32768 99999). The hook repeats the call: menu SUBWEAPON EXP X1/X2/X5/X10 (`subweapon_exp` in settings.txt),
+  cvar `subweapon_exp` on PC, default 1. Linux host, Jonathan's knife on an Axe Armor: +1 per hit at 1, +5 per hit at 5,
+  20 points = LV. 2 in the Offensive Gear page.

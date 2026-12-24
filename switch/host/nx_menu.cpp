@@ -25,6 +25,8 @@ constexpr uint16_t kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008
 constexpr uint16_t kChord = kLS | kRS;  // L3+R3 opens and closes the menu (minus = the 360's BACK opens the game's own menu)
 
 std::atomic<int> g_fps_mode{1}, g_rumble{1}, g_volume{10}, g_fps_counter{1}, g_button_icons{1};  // release defaults: 30 fps (even pacing), fps counter on; volume in steps of 10
+constexpr int kExp[] = {1, 2, 5, 10};  // SUBWEAPON EXP: a multiplier, off (x1) by default
+std::atomic<int> g_exp{0};             // index into kExp
 std::atomic<int> g_record{0};  // 1 = the backend records the shown frames for 5 s (frame_recorder.cpp, the file record_now), then sets 0
 
 struct Item {
@@ -39,6 +41,7 @@ Item kItems[] = {
     {"VOLUME", &g_volume, 11, {"0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"}},
     {"FPS COUNTER", &g_fps_counter, 2, {"OFF", "ON"}},
     {"BUTTON ICONS *", &g_button_icons, 2, {"XBOX", "SWITCH"}},  // * = after a restart (nx_glyphs.cpp)
+    {"SUBWEAPON EXP", &g_exp, 4, {"X1", "X2", "X5", "X10"}},
     {"EXIT GAME", nullptr, 0, {}},
 };
 constexpr int kItemCount = int(sizeof(kItems) / sizeof(kItems[0]));
@@ -65,6 +68,8 @@ void Load() {
       if (!std::strcmp(line, "volume")) g_volume = v < 0 ? 0 : v > 100 ? 10 : v / 10;
       if (!std::strcmp(line, "fps_counter")) g_fps_counter = v ? 1 : 0;
       if (!std::strcmp(line, "button_icons")) g_button_icons = v ? 1 : 0;
+      for (int i = 0; i < 4; i++)
+        if (!std::strcmp(line, "subweapon_exp") && v == kExp[i]) g_exp = i;
     }
     std::fclose(fp);
     std::printf("[nx] settings: fps %d rumble %d volume %d fps_counter %d (%s)\n", g_fps_mode.load(), g_rumble.load(),
@@ -89,8 +94,8 @@ void Save() {
     std::printf("[nx] settings: cannot write %s\n", kSettingsPath);
     return;
   }
-  std::fprintf(fp, "fps=%d\nrumble=%d\nvolume=%d\nfps_counter=%d\nbutton_icons=%d\n", g_fps_mode.load(), g_rumble.load(),
-               g_volume.load() * 10, g_fps_counter.load(), g_button_icons.load());
+  std::fprintf(fp, "fps=%d\nrumble=%d\nvolume=%d\nfps_counter=%d\nbutton_icons=%d\nsubweapon_exp=%d\n", g_fps_mode.load(),
+               g_rumble.load(), g_volume.load() * 10, g_fps_counter.load(), g_button_icons.load(), kExp[g_exp.load()]);
   std::fclose(fp);
   std::printf("[nx] settings: saved fps %d rumble %d volume %d fps_counter %d\n", g_fps_mode.load(), g_rumble.load(),
               g_volume.load() * 10, g_fps_counter.load());
@@ -200,6 +205,7 @@ extern "C" int rex_nx_setting_rumble(void) { return g_rumble.load(); }
 extern "C" int rex_nx_setting_volume(void) { return g_volume.load() * 10; }
 extern "C" int rex_nx_setting_fps_counter(void) { return g_fps_counter.load(); }
 extern "C" int rex_nx_setting_button_icons(void) { return g_button_icons.load(); }
+extern "C" int rex_nx_setting_subweapon_exp(void) { return kExp[g_exp.load()]; }
 extern "C" int rex_nx_debug_record(void) { return g_record.load(); }
 extern "C" void rex_nx_debug_record_set(int on) { g_record.store(on); }
 

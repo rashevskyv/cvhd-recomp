@@ -7,6 +7,7 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #else
+#include <rex/cvar.h>
 #include <thread>
 #endif
 
@@ -29,6 +30,27 @@ extern "C" void sub_8263D048(PPCContext& __restrict ctx, uint8_t* base) {
   std::this_thread::yield();  // PC: many cores, and a Windows sleep is 1 ms coarse
 #endif
   __imp__sub_8263D048(ctx, base);
+}
+
+// Subweapon / spell experience (issue #4). sub_8245D008(attacker, category, index) gives the points of one hit and is the
+// only writer of the save's experience table (save + 4120 + (player * 50 + index + 2446) * 4, capped at 99999); the level
+// comes from sub_823CA6D8 over the thresholds at 821D48BC (0 16 64 256 1024 4096 16384 32768 99999). The multiplier
+// repeats the call, so the game's own checks and its cap stay in force. 1 = the original game.
+#ifdef __SWITCH__
+extern "C" int rex_nx_setting_subweapon_exp(void);  // nx_menu.cpp: SUBWEAPON EXP
+#define CVHD_SUBWEAPON_EXP() rex_nx_setting_subweapon_exp()
+#else
+REXCVAR_DEFINE_INT32(subweapon_exp, 1, "Game", "Subweapon and spell experience multiplier (1 = the original game)").range(1, 100);
+#define CVHD_SUBWEAPON_EXP() REXCVAR_GET(subweapon_exp)
+#endif
+extern "C" void __imp__sub_8245D008(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_8245D008(PPCContext& __restrict ctx, uint8_t* base) {
+  const PPCRegister r3 = ctx.r3, r4 = ctx.r4, r5 = ctx.r5;
+  for (int i = CVHD_SUBWEAPON_EXP(); i > 1; i--) {
+    __imp__sub_8245D008(ctx, base);
+    ctx.r3 = r3, ctx.r4 = r4, ctx.r5 = r5;
+  }
+  __imp__sub_8245D008(ctx, base);
 }
 
 // The XDK CRT's memcpy / memmove / memset (the main module and each character DLL carry their own copy; found

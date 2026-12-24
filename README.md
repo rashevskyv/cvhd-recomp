@@ -94,7 +94,12 @@ system cache. Install them in one of two ways. Both give the same files on the S
 This needs a Windows build made after 0.303 (the release 0.292 has no installer and no title update support).
 
 The Switch build has the same installer: package files put as they are into `sdmc:/switch/cvhd/install/` are unpacked
-at the next start (one `[install]` line per package in `sdmc:/switch/cvhd/cvhd_log.txt`).
+at the next start (one `[install]` line per package in `sdmc:/switch/cvhd/cvhd_log.txt`). An installed package moves
+to `sdmc:/switch/cvhd/install/done/` and is not installed again.
+
+The folder `sdmc:/switch/cvhd/user/` holds the saves **and** the installed DLC. If you delete it (for example for a new
+save or a clean reinstall), the DLC is gone too: move the packages from `install/done/` back to `install/` and start
+the game once.
 
 To remove a DLC, delete its folder and its `.header` file.
 
@@ -102,8 +107,12 @@ To remove a DLC, delete its folder and its `.header` file.
 
 Buttons are positional, as on the Xbox pad: Switch B = Xbox A, A = B, Y = X, X = Y. `+` = START, `-` = BACK
 (the game's own menu). **L3 + R3** (press both sticks) opens the port's settings menu: frame rate (60 / 30 / 30 skip),
-rumble, volume, fps counter, button icons (Switch / Xbox), exit game. Settings are saved in
+rumble, volume, fps counter, button icons (Switch / Xbox), subweapon exp, exit game. Settings are saved in
 `sdmc:/switch/cvhd/settings.txt`. The default is 30 fps with the fps counter on.
+
+**SUBWEAPON EXP** (X1 / X2 / X5 / X10, default X1 = the original game) multiplies the experience that a subweapon or a
+spell gets for a hit. The levels are saved with the game: a lower setting later does not take them back. On PC the
+same setting is `subweapon_exp` in `cvhd.toml` (or `--subweapon_exp=5`).
 
 On PC a gamepad works as on the Xbox. At the first start the keyboard also plays as pad 1 (the SDK's keyboard
 bindings: Enter = START, Space = A, Backspace = B, WASD = left stick); `cvhd.toml` next to the exe keeps the settings.
