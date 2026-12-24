@@ -2238,7 +2238,9 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 - **Before/after on that host** (deko3d backend over OpenGL, llvmpipe, Jonathan, chapter 3; a temporary hook
   `sub_82225238` = 1 unlocked the chapters): before = black middle without platforms, blue "Target", and the log names the
   same four hashes as the reporters' logs; after = platforms, red background, one imp drawn by the optcam pair, orange
-  "Target", gold HUD, no missing shader. Not tested: chapter 5 and 4, the DKSH versions on a console.
+  "Target", gold HUD, no missing shader. Chapter 5 after the fix: the whole map (near, middle and far view) draws, no
+  missing shader, the imps' pair is loaded; no imp was identified by eye there. Not tested: chapter 4, the DKSH versions
+  on a console.
 - **Open**: white squares at the treasure chests in the far view of chapter 3 (reporter's screenshot): not seen on the
   host, cause unknown.
 - **#2 DLC not loading: not a regression.** 0.316 loads DLC (62-63 modules in another user's log). The DLC is in
