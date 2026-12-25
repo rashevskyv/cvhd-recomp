@@ -16,7 +16,8 @@ What this gives: the game runs on Linux x86-64 with the Vulkan backend (referenc
    A second run duplicates the Vulkan statistics insert in `command_processor.cpp` (known, harmless for the
    Switch flow, but reset the SDK with `git checkout -f c94f5eb` before re-running).
 4. Game data: `gh release download gamedata -R rashevskyv/cvhd-recomp`, then
-   `python3 -I tools/stfs_extract.py cvhd_LIVE_58410A7A.stfs game`. No `default.xexp` in `game/`.
+   `python3 -I tools/stfs_extract.py cvhd_LIVE_58410A7A.stfs game`. Since 0.302 the code is generated from the title
+   update: run with `--update_data_root=<folder with the extracted title update>`.
 5. CLI and codegen: build the SDK's `rexglue` target (`cmake --preset linux-amd64 -DCMAKE_C_COMPILER=clang-20
    -DCMAKE_CXX_COMPILER=clang++-20`), then `rexglue codegen cvhd_manifest.toml` in the repo (35 s; also
    codegen of the six character DLLs). Use `--ignore-stamp` after an SDK template edit and use the CLI the game
@@ -40,5 +41,8 @@ What this gives: the game runs on Linux x86-64 with the Vulkan backend (referenc
   The trace backend logs `swap #N` only for N divisible by 60: wait on those.
 - deko3d over OpenGL: `CVHD_DK_GL_DUMP=<dir>:<every N>` writes frames, `CVHD_DK_DUMP_DIR=<dir>` every uploaded
   texture, `CVHD_DK_GL_POISON=1` fills new images with noise (uninitialised-memory faults).
+- A run that is killed leaves its guest memory in `/dev/shm/xenia_memory_*` (100 to 300 MB of RAM each). When `/dev/shm`
+  is full, the next run dies with SIGBUS. Delete the file of your run after the test.
+- The stand-in has no block-linear layout: a wrong tile height (issue #3, half of a texture missing) cannot show here.
 - One test at a time, kill by PID (never `pkill -f` with a pattern that the shell command itself contains).
   Keys: Return = Start, space = A, BackSpace = B, shift+Down = d-pad down (the SDK's keyboard driver, `--mnk_mode=true`).

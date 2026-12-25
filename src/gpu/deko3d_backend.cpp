@@ -1353,6 +1353,11 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (img && !img->is_depth) free_images_.push_back(img);
   }
 
+  static bool IsBlockCompressed(DkImageFormat format) {
+    return format == DkImageFormat_RGBA_BC1 || format == DkImageFormat_RGBA_BC2 || format == DkImageFormat_RGBA_BC3 ||
+           format == DkImageFormat_RG_BC5_Unorm || format == DkImageFormat_R_BC4_Unorm;
+  }
+
   HostImage* CreateImage(uint32_t width, uint32_t height, DkImageFormat format, uint32_t flags, bool is_depth) {
     for (size_t i = 0; i < free_images_.size(); i++) {
       HostImage* r = free_images_[i];
@@ -1375,6 +1380,14 @@ class Deko3dCommandProcessor : public CommandProcessor {
     lm.dimensions[0] = width;
     lm.dimensions[1] = height;
     lm.dimensions[2] = 1;
+    // deko3d picks the tile height for 1.5 x the rows: 6 to 8 rows get two-GOB tiles. The layout's size and the texture
+    // unit shrink the level to one GOB, the copy engine does not: an upload wrote the 64-byte column x at 2x, so every
+    // second column stayed empty (32x32 DXT3 = 8 block rows: the right half) and half of the data went into the next
+    // image of the pool. No other row count is affected.
+    if (height <= (IsBlockCompressed(format) ? 32u : 8u)) {
+      lm.flags |= DkImageFlags_CustomTileSize;
+      lm.tileSize = DkTileSize_OneGob;
+    }
     dkImageLayoutInitialize(&img->layout, &lm);
     uint64_t size = dkImageLayoutGetSize(&img->layout);
     uint32_t align = dkImageLayoutGetAlignment(&img->layout);
@@ -1397,12 +1410,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
   // not reach). Render targets and resolve destinations start cleared to zero instead; textures are
   // fully uploaded, and block-compressed images cannot be cleared.
   void ClearNewImage(HostImage* img) {
-    if (!img || !frames_[frame_].cmdbuf) return;
-    switch (img->format) {
-      case DkImageFormat_RGBA_BC1: case DkImageFormat_RGBA_BC2: case DkImageFormat_RGBA_BC3: case DkImageFormat_RG_BC5_Unorm:
-      case DkImageFormat_R_BC4_Unorm: return;
-      default: break;
-    }
+    if (!img || !frames_[frame_].cmdbuf || IsBlockCompressed(img->format)) return;
     DkCmdBuf cmd = frames_[frame_].cmdbuf;
     DkScissor sc{0, 0, img->width, img->height};
     if (img->is_depth) {
@@ -1624,6 +1632,11 @@ class Deko3dCommandProcessor : public CommandProcessor {
       // A texture whose shorter side is 16 texels or less keeps its base level in the packed mip tail: at an offset
       // inside its 32x32 tile (x 16 for a 16x24 sprite). Read from 0,0, the HUD digits and 16-wide ledge strips were noise.
       if (info.has_packed_mips) texture_util::GetPackedMipOffset(w0, h0, 1, info.format, 0, s.ox, s.oy, oz);
+      // memory.base_size does not count the tile alignment: a tiled 128x8 RGBA8 texture is "4 KB" but its texels lie in
+      // four pages. The change check must cover every page the untiling reads.
+      s.bytes = std::max(s.bytes, texture_util::GetGuestTextureLayout(xenos::DataDimension::k2DOrStacked, info.pitch >> 5, w0, h0, 1,
+                                                                      info.is_tiled, info.format, info.has_packed_mips, true, 0)
+                                      .base.level_data_extent_bytes);
       return s;
     }
     s.level = std::max(1u, info.mip_min_level);

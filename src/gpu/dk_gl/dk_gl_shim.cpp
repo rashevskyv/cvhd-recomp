@@ -926,11 +926,14 @@ void dkCmdBufCopyImageToBuffer(DkCmdBuf c, DkImageView const* src, DkImageRect c
   DkImageRect r = *rect;
   c->ops.push_back([=] {
     uint8_t* p = HostPtr(cb.addr);
-    if (!p) return;
+    FormatInfo fi;
+    if (!p || !FormatOf(s->fmt, fi) || fi.compressed || fi.depth) return;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, G.fbo_read);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
-    glReadPixels(int(r.x), int(r.y), int(r.width), int(r.height), GL_RGBA, GL_UNSIGNED_BYTE, p);
+    // In the image's own format, as deko3d does: RGBA8 for a 16-bit image wrote twice the bytes the caller reserved.
+    glReadPixels(int(r.x), int(r.y), int(r.width), int(r.height), fi.format, fi.type, p);
   });
 }
 

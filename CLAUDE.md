@@ -2226,7 +2226,8 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   46 shaders now. Pixel shaders are stored as the GPU gets them; Direct3D binds the vertex declaration into the vfetch
   instructions at run time, so a VS is rebuilt from a declaration table and must give a hash that a log has shown (the 26
   old dump files that the archive has are byte-identical). New files are in `/root/cvhd/shaders_trace` (not in the repo).
-  Not covered: gs_model_skinning, gs_primitive, gs_packet, primitive, font, debug, the movie VS (declarations unknown).
+  Not covered: gs_model_skinning, gs_primitive, gs_packet, primitive, font, debug, the movie VS (the game cannot draw with
+  them, Findings 2026-12-25, issue #3, rest).
   A console that logs `no DKSH` leaves the ucode in `sdmc:/switch/cvhd/shaders/missing/`: ask for that folder.
 - `tools/xenos2glsl.py`: the pixel position input (`|r.xy|` of a register that no VS exports = `gl_FragCoord`: the dither
   and the camouflage), and 10_11_11 / 11_11_10 vertex data as signed normalized fields (Maxwell's 11:11:10 attribute is a
@@ -2246,8 +2247,8 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   "Target", gold HUD, no missing shader. Chapter 5 after the fix: the whole map (near, middle and far view) draws, no
   missing shader, the imps' pair is loaded; no imp was identified by eye there. Not tested: chapter 4, the DKSH versions
   on a console.
-- **Open**: white squares at the treasure chests in the far view of chapter 3 (reporter's screenshot): not seen on the
-  host, cause unknown.
+- White squares at the treasure chests in the far view of chapter 3 (reporter's screenshot): the game's own blink, see
+  Findings 2026-12-25 (issue #3, rest).
 - **#2 DLC not loading: not a regression.** 0.316 loads DLC (62-63 modules in another user's log). The DLC is in
   `sdmc:/switch/cvhd/user/`, next to the saves, and installed packages move to `install/done/` and are not installed
   again. The reporter's logs (issue #2) agree with "did a full reinstall and deleted my save data": 0.311 registers
@@ -2304,10 +2305,44 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 - https://github.com/rashevskyv/cvhd-recomp/releases/tag/v0.324.d06639a (Latest). All four built at d06639a; asset
   digests on GitHub = SHA256SUMS. Switch NRO 151,181,509 bytes, SHA-1 9daca243b5174fca89782f442dc8e13d260b7ed1, 59
   shaders. Archives in `/root/cvhd/release/0.324.d06639a`.
-- **No game icon in the NRO since this release**: it is the game's own art. The NRO has the default libnx icon
-  (`/root/cvhd/stage_final.sh` puts the game icon in: do not use it for a release).
+- **Every NRO that is staged or released gets the game icon** (the user's order, 2026-12-25): `/root/cvhd/stage_final.sh`,
+  or `python3 /root/cvhd/icon/nro_set_icon.py in.nro /root/cvhd/icon/cvhd_icon_256.jpg out.nro`. 0.324 itself went out with
+  the default libnx icon by mistake. The JPEG is the game's art: it stays out of git.
 - `package-release.sh` does not take the APK: copy it into the release folder and run `sha256sum cvhd-* > SHA256SUMS`.
 - `uam` output is not deterministic (a few stall-count bits of `present.vert` and `F839F5C6ABF9A216.vert` differ from
   run to run): do not compare DKSH files byte for byte.
 - Checked: the packaged Linux build starts and shows the Konami logo (lavapipe, 150 s). Switch, Windows and Android
   were built only. Nothing was run on a console or a phone.
+
+### 2026-12-25: issue #3, rest: half of a small texture missing (deko3d tile height), white chests, shader completeness
+
+- **"Squares are half missing"** (chapter 3 blocks) and the comb-like gaps in the gold HP frame of the far view: not a
+  shader. **0.324 still has it.** deko3d's `dkImageLayoutInitialize` picks the tile height for 1.5 x the rows, so an image of
+  6 to 8 rows (block rows for BC) gets two-GOB tiles. `calcLevelOffset` (the size) and the texture unit shrink the level to
+  one GOB, `ImageInfo::fromImageView` (the copy engine) does it only for a mip offset. An upload then writes the 64-byte
+  column x at 2x: every second column stays empty and half of the data lands in the next image of the pool.
+  32x32 DXT3 = 128 bytes x 8 block rows: the right half is empty. 128x8 RGBA8: gaps of 16 texels. A calculation over 1 to
+  4399 rows: no other row count is affected. **Fix** in `CreateImage`: `DkImageFlags_CustomTileSize` with
+  `DkTileSize_OneGob` up to 8 rows. Derived from deko3d's source and compared with the reporter's video and screenshot;
+  the OpenGL stand-in has no block-linear layout, so **only a console can confirm it**.
+- **Change detection watched too few pages** (`SourceOf`): `memory.base_size` leaves out the tile alignment (4 KB for a tiled
+  128x8 RGBA8 texture whose texels lie in four pages). A write to the other pages did not upload the texture again. Now the
+  extent from `texture_util::GetGuestTextureLayout`. `tests/untile_test.cpp` checks that the untiling reads no byte behind it.
+- **White squares at the chests** (far view of chapter 3): reproduced on the host with every frame recorded, and it is
+  **the game's own blink**, not a renderer fault: in 4 of each 21 frames the game selects palette bank 6 (all white) for the
+  chests, and their textures have no transparent texel. A screenshot can catch such a frame.
+- **The other defects of the issue are the four missing shaders of 0.316** (platforms, red background, imps) and the 16-bit
+  red/blue swap, all in 0.324. Host pictures of chapter 3 with the 0.316 set and with the 0.324 set; the imps found with a
+  marker shader (PS 710F440F69C3087A in magenta) at five places in chapter 3 and five in chapter 5, and the normal
+  pictures show an imp at each place.
+- **Shader completeness, static**: all 35 pixel shaders of `shader.arc` and every vertex shader that the game can use have a
+  DKSH: 47 shaders. New: VS 746E9635E91E5DCD, the second `sys_copy_stretch`; the first one (7B9C607C9BBB2E1A, seen at run
+  time) proves the binding rule. Left out: `gs_model_skinning_default` (chosen for a mesh with vertex usage 0x20, the test
+  is at 0x8262E658; the game's two .model files, sp00 and wpicture, have 0x10, 0x12, 0x16) and the archive's shaders whose
+  names the executable does not hold. The executable also has 68 shaders of the Xbox video player library (YUV, motion
+  compensation): no code refers to them and the game has no video file.
+- **Texture formats, static**: every DDS of the game and of the DLC is DXT1, DXT3, A8R8G8B8, X8R8G8B8, A1R5G5B5 or L16, 2D:
+  all have a deko3d format.
+- **Host debug only**: `dk_trace` read a 16-bit image back as RGBA8 and wrote behind its buffer (`dk_gl_shim.cpp`): the run
+  died with "double free or corruption".
+- **The far view is R3 twice** (key `k` on the host). Only the plugin (`rexgpu-xenos`) needs a build to test the backend.

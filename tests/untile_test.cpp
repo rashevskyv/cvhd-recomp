@@ -1,5 +1,6 @@
 // Checks cvhd::UntileFast against the SDK's texture_conversion::Untile + CopySwapBlock (random data, every block
 // size and endian mode, odd sizes). Build and run: tests/run-untile-test.sh
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -7,6 +8,7 @@
 
 #include <rex/graphics/pipeline/texture/conversion.h>
 #include <rex/graphics/pipeline/texture/info.h>
+#include <rex/graphics/pipeline/texture/util.h>
 
 #include "../src/gpu/untile_fast.h"
 
@@ -74,6 +76,22 @@ int main() {
       cvhd::UntileFast(fast.data(), src.data(), w, h, pitch, fm.bpb, cvhd::SwapMode::kNone, o[0], o[1]);
       total++;
       if (ref != fast) { bad++; std::printf("MISMATCH %s origin %u,%u\n", fi->name, o[0], o[1]); }
+    }
+  }
+  // The change check of the deko3d backend (SourceOf) watches the layout's extent of the base level: no byte that the
+  // untiling reads may lie behind it (memory.base_size, used before, is too small: 4 KB for a 128x8 RGBA8 texture).
+  for (auto& fm : fmts) {
+    const FormatInfo* fi = FormatInfo::Get(fm.f);
+    for (auto& sz : sizes) {
+      const uint32_t w = sz[0] * fi->block_width, h = sz[1] * fi->block_height, pitch = (sz[0] + 31) & ~31u;
+      const uint32_t extent = texture_util::GetGuestTextureLayout(xenos::DataDimension::k2DOrStacked, pitch * fi->block_width / 32, w, h, 1,
+                                                                  true, fm.f, false, true, 0).base.level_data_extent_bytes;
+      uint32_t end = 0;
+      for (uint32_t y = 0; y < sz[1]; y++)
+        for (uint32_t x = 0; x < sz[0]; x++)
+          end = std::max(end, uint32_t(texture_util::GetTiledOffset2D(x, y, pitch, uint32_t(__builtin_ctz(fm.bpb)))) + fm.bpb);
+      total++;
+      if (end > extent) { bad++; std::printf("EXTENT %s %ux%u blocks: %u bytes read, %u watched\n", fi->name, sz[0], sz[1], end, extent); }
     }
   }
   std::printf("%d of %d cases equal\n", total - bad, total);

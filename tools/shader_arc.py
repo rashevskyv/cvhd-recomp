@@ -9,8 +9,10 @@ switch/build.sh and tools/xenos2glsl.py read (CVHD_SHADER_DUMPS); the names are 
 
 Pixel shaders are stored as the GPU gets them. Vertex shaders are not: Direct3D writes the vertex declaration (format,
 stride, offsets) into the vfetch instructions at run time. VERTEX holds the declarations; every hash in it was seen in a
-log or a dump of the running game, so a wrong rule stops the tool. Not covered: gs_model_skinning, gs_primitive,
-gs_packet, primitive, font and debug shaders (no log has shown them, so their declarations are not known).
+log or a dump of the running game, so a wrong rule stops the tool (the one exception: the second sys_copy_stretch, which
+has the same single vfetch as the first). Not covered, because the game cannot draw with them: gs_model_skinning_default
+(neither of the game's two .model files has bone weights) and gs_primitive, gs_packet, gs_screencommand_movie, primitive,
+font, sys_filltexture and the debug shaders (the executable does not hold their names).
 """
 import os
 import struct
@@ -21,6 +23,7 @@ import zlib
 
 # Vertex element type -> dwords, Xenos format, signed, integer flag, component order (k_16_16* formats swap pairs).
 ELEMENTS = {
+    'FLOAT4': (4, 38, 1, 1, (0, 1, 2, 3)),
     'FLOAT3': (3, 57, 1, 1, (0, 1, 2, 5)),
     'FLOAT16_4': (2, 32, 1, 1, (1, 0, 3, 2)),
     'FLOAT16_2': (1, 31, 1, 1, (1, 0, 4, 5)),
@@ -37,6 +40,7 @@ VERTEX = {
     'dchd_mask': ('5211879D08E4F67E', 5, [(0, POS), (2, MASK_UV), (1, UV), (3, COLOR)]),
     'gs_model_default': ('6CFBDF850321F74E', 5, [(0, ('FLOAT3', 0)), (1, UV)]),
     'gs_screencommand_default': ('D5A8AAF7EDC85E5D', 3, [(0, ('FLOAT16_2', 0)), (1, ('FLOAT16_2', 1)), (2, ('UBYTE4N', 2))]),
+    'sys_copy_stretch': ('7B9C607C9BBB2E1A 746E9635E91E5DCD', 4, [(0, ('FLOAT4', 0))]),  # the file holds two
 }
 
 
@@ -81,7 +85,7 @@ def bind(code, stride, fetches):
         for i in range(4):
             c = (source[which][1] >> (3 * i)) & 7
             swizzle |= (order[c] if c < 4 else c) << (3 * i)
-        w[first + 3 * n] = (source[which][0] & ~(7 << 27)) | ((last if n == 0 else 0) << 27)
+        w[first + 3 * n] = (source[which][0] & ~(7 << 27)) | ((last if n == 0 and len(fetches) > 1 else 0) << 27)
         w[first + 3 * n + 1] = swizzle | signed << 12 | integer << 13 | fmt << 16 | ((1 << 30) if n else 0)  # bit 30: mini fetch
         w[first + 3 * n + 2] = stride | offset << 8
     return struct.pack('>%dI' % len(w), *w)
@@ -98,7 +102,7 @@ def main():
                 continue
             expected, stride, fetches = VERTEX[name]
             code = bind(code, stride, fetches)
-            if ucode_hash(code) != expected:
+            if ucode_hash(code) not in expected.split():
                 raise SystemExit('%s: bound hash %s, expected %s' % (name, ucode_hash(code), expected))
         done.setdefault((ucode_hash(code), stage), (name, code))
     os.makedirs(out, exist_ok=True)
