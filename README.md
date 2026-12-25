@@ -124,7 +124,8 @@ To remove a DLC, delete its folder and its `.header` file.
 
 ## Controls
 
-Buttons are positional, as on the Xbox pad: Switch B = Xbox A, A = B, Y = X, X = Y. `+` = START, `-` = BACK
+A and B go by their letters: Switch A = Xbox A (confirm), B = B (cancel). X and Y go by position: Switch Y = Xbox X,
+X = Y. In the releases up to 0.324 A and B go by position too (Switch B = Xbox A, A = B). `+` = START, `-` = BACK
 (the game's own menu). **L3 + R3** (press both sticks) opens the port's settings menu: frame rate (60 / 30 / 30 skip),
 rumble, volume, fps counter, button icons (Switch / Xbox), subweapon exp, exit game. Settings are saved in
 `sdmc:/switch/cvhd/settings.txt`. The default is 30 fps with the fps counter on.

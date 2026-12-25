@@ -69,7 +69,10 @@ int noted_wait(_COND_T* cond, Lock* lock, uint64_t timeout_ns, int (*wait)(_COND
         noted = g_waiting[slot].compare_exchange_strong(none, cond);
         if (!noted) slot = (slot + 1) % kSlots;
     }
-    if (must_end()) leave(lock);
+    if (must_end()) {
+        if (noted) g_waiting[slot].store(nullptr);  // the variable may be on this thread's stack
+        leave(lock);
+    }
     const int rc = wait(cond, lock, timeout_ns);
     if (noted) g_waiting[slot].store(nullptr);
     if (must_end()) leave(lock);
