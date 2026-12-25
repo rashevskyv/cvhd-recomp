@@ -2357,7 +2357,9 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 
 - **Build**: `dkp build bash /root/cvhd/src/switch2/build.sh`. It uses devkitA64, libounce (`Switch2.cmake`), OunceVK, the
   Switch 1 host layer (`switch/`, `__SWITCH2__` guards) and the SDK's own Vulkan renderer. No deko3d backend, no
-  `shaders/`. A nearly clean build took 95 minutes at -j6; `out/build/switch2` is 38 GB (33 GB of it are the .gch files).
+  `shaders/`. A nearly clean build took 95 minutes at -j6; `out/build/switch2` is then 38 GB
+  (33 GB of it are the .gch files). It was deleted after the build, only `cvhd.elf` is kept there (`addr2line` for a crash
+  of the staged NRO).
 - **Staged**: 0.329.91a3b54 with the game icon in `C:\proj\test-builds\cvhd-switch2` (NRO 146,360,161 bytes, SHA-1
   131b686bb417b58d4942404927987132d6f97ca5). The list of checks for the console is in the same folder.
 - **Exit** (`switch2/host/nx2_exit.cpp`): kaiHEN runs every NRO in one host process. `exit` and `abort` are wrapped: the
