@@ -116,8 +116,7 @@ elseif(ANDROID)
     # libmain.so, loaded by SDL's activity (android/java).
     add_library(cvhd SHARED ${CVHD_SOURCES} android/touch_input_driver.cpp android/second_screen.cpp)
     set_target_properties(cvhd PROPERTIES OUTPUT_NAME main)
-    # Calls between the recompiled functions stay inside the library: no PLT stub per call. Functions only: the
-    # inline statics of the SDK headers must stay one copy with librexruntime.so.
+    # Calls between the recompiled functions stay inside the library: no PLT stub per call.
     target_link_options(cvhd PRIVATE -Wl,-Bsymbolic-functions)
 else()
     add_executable(cvhd ${CVHD_SOURCES})

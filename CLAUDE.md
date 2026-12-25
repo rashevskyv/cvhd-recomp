@@ -2281,8 +2281,9 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   NDK take the same commands. Checked in `libmain.so`: 116 `ReXModule_Register_*`, one global `xstart`, every
   memcpy/memmove/memset hook of the main module and of the six character DLLs is the only definition and jumps to
   `memmove`/`memset`, 283 `dmb` in guest functions = 283 guest `sync`/`lwsync`/`eieio`.
-- **`-Bsymbolic-functions`, not `-Bsymbolic`**: no PLT stub for a recompiled function (410 jump slots, none is `sub_*`), and
-  the inline statics of the SDK headers stay one copy with `librexruntime.so`.
+- **`-Bsymbolic-functions`**: no PLT stub for a recompiled function (410 jump slots, none is `sub_*`). The inline statics of
+  the SDK headers are one copy per library in any case (SDL loads `librexruntime.so` before `libmain.so`). In `libmain.so`
+  these are only the log categories `core` and `sys`, which the runtime finds by name.
 - **Packages**: the same installer (`install/` next to `game/`). stdout is lost on Android, so its lines go to
   `logs/install.log`, which the launcher shows. Start is off until the game files are there and the title update is
   installed or waits in `install/` (type and title ID from the package header). Linux test of the installer source with
@@ -2293,4 +2294,7 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 - **Open, needs a device**: everything at run time; whether the Thor's bottom screen accepts a `Presentation` (Android
   refuses one on a display without `FLAG_PRESENTATION`; the app then shows a message with the reason); gamepad focus after a
   touch on the panel; speed. `libmain.so`, `librexruntime.so` and `librexgpu-xenos.so` have 4 KB segments: a system with
-  16 KB pages cannot load them.
+  16 KB pages cannot load them. The SDK's Vulkan backend refuses a GPU without `independentBlend`, `fragmentStoresAndAtomics`
+  or `vertexPipelineStoresAndAtomics` (`vulkan_device.cpp`): the app closes, the log has "doesn't support".
+- **Review of the first APK** (static, no device): SDL's surface takes every key, so the phone's Back never reached
+  `onBackPressed()`. `CvhdActivity.dispatchKeyEvent` now sends it there.

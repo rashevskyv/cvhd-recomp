@@ -5,12 +5,15 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Toast;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLControllerManager;
 
 /* The game: SDL's activity in a process of its own (":game"), so every start
  * is a fresh native runtime. */
@@ -64,6 +67,19 @@ public class CvhdActivity extends SDLActivity {
     protected void onPause() {
         TouchPadView.rumble(0, 0);
         super.onPause();
+    }
+
+    /* SDL's surface takes every key, so the phone's Back would never reach onBackPressed().
+     * A gamepad's Back and a mouse's right button stay with SDL. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() != KeyEvent.KEYCODE_BACK || mBrokenLibraries
+                || e.isFromSource(InputDevice.SOURCE_MOUSE)
+                || SDLControllerManager.isDeviceSDLJoystick(e.getDeviceId()))
+            return super.dispatchKeyEvent(e);
+        if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled())
+            onBackPressed();
+        return true;
     }
 
     /* The edge gesture is easy to hit while playing: twice within two seconds quits. */

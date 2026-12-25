@@ -56,6 +56,10 @@ The PC builds were only checked up to the title screen. They do not have the Swi
    the screen stays black until this ends. The start screen shows the result the next time you open it
    (`/sdcard/CastlevaniaHD/logs/install.log`).
 
+The GPU driver must also have the Vulkan features `independentBlend`, `fragmentStoresAndAtomics` and
+`vertexPipelineStoresAndAtomics`. Without one of them the game closes at the start; the newest file in
+`/sdcard/CastlevaniaHD/logs/` names it. Systems with 16 KB memory pages are not supported.
+
 Saves and installed DLC are in `/sdcard/CastlevaniaHD/user/cvhd/`, logs in `/sdcard/CastlevaniaHD/logs/`. Both stay when you
 uninstall the app.
 
