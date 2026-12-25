@@ -2352,3 +2352,26 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   6bbf7195677f626457243b293b22d574247a5e97, 61 shader files). Not run on a console. It does not contain 426fdbe (A/B by
   label), which was committed during the build.
 - **The far view is R3 twice** (key `k` on the host). Only the plugin (`rexgpu-xenos`) needs a build to test the backend.
+
+### 2026-12-25: first Switch 2 build (kaiHEN homebrew, Vulkan); checked statically, NEVER run on a console
+
+- **Build**: `dkp build bash /root/cvhd/src/switch2/build.sh`. It uses devkitA64, libounce (`Switch2.cmake`), OunceVK, the
+  Switch 1 host layer (`switch/`, `__SWITCH2__` guards) and the SDK's own Vulkan renderer. No deko3d backend, no
+  `shaders/`. A nearly clean build took 95 minutes at -j6; `out/build/switch2` is 38 GB (33 GB of it are the .gch files).
+- **Staged**: 0.329.91a3b54 with the game icon in `C:\proj\test-builds\cvhd-switch2` (NRO 146,360,161 bytes, SHA-1
+  131b686bb417b58d4942404927987132d6f97ca5). The list of checks for the console is in the same folder.
+- **Exit** (`switch2/host/nx2_exit.cpp`): kaiHEN runs every NRO in one host process. `exit` and `abort` are wrapped: the
+  GPU and the audio shut down, the guest threads end or are paused, then `main` returns. `svcExitProcess` ends the homebrew host.
+  Exit for the player: L3+R3 held for one second. The loader's own report is `sdmc:/kaihen/nro-cleanup.txt`.
+- **Memory**: one `aligned_alloc` of 3072 MB, no code-memory SVCs. Whether kaiHEN gives 3 GB in one piece is unknown;
+  the log line `[nx_memory] heap before the arena` shows it.
+- **Time**: the system tick is 31.25 MHz there (19.2 MHz on the Switch 1). Never write 19200000: use `armTicksToNs`.
+- **No settings menu**: the deko3d backend draws it. The settings come from `settings.txt`. The SDK's debug overlay shows the fps.
+- **`dlc_modules.py tables` wrote `rex_dll_tables.h` at each configure**, so each configure rebuilt everything. It now
+  writes the file only when its content changes.
+- **Checked**: compile and link; NACP version and icon bytes in the NRO; in the ELF no `cntvct_el0`, no code-memory SVC, no
+  deko3d, btm or btdrv symbol, no undefined symbol; `svcExitProcess` is called only from libounce's `_appletExitProcess`. The
+  preprocessed Switch 1 sources are the same before and after, apart from log line numbers and one moved declaration.
+- **Open, needs a console**: everything at run time. First the 3 GB heap, the start of the Vulkan device, the speed (the same
+  renderer gave 2.1 fps on the Switch 1 with NVK), a second start after an exit. A guest interrupt handler that never
+  returns can still hang the exit. An `abort` on the main thread leaves the Vulkan device open.
