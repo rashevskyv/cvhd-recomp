@@ -2345,4 +2345,10 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   all have a deko3d format.
 - **Host debug only**: `dk_trace` read a 16-bit image back as RGBA8 and wrote behind its buffer (`dk_gl_shim.cpp`): the run
   died with "double free or corruption".
+- **Checked on the host** (deko3d backend over OpenGL, the 46 shaders of 0.324, chapters unlocked by a temporary hook that
+  is not in the repo): the start of all six chapters in the middle and the far view, no missing shader, no missing background; the
+  two fixes were in the plugin for chapters 2, 3, 4 and 6. Bosses, other characters and the DLC chapters were not run.
+- **Staged for the user's test**: 0.326.388dd96 with the game icon in `C:\proj\test-builds\cvhd` (NRO 151,193,441 bytes, SHA-1
+  6bbf7195677f626457243b293b22d574247a5e97, 61 shader files). Not run on a console. It does not contain 426fdbe (A/B by
+  label), which was committed during the build.
 - **The far view is R3 twice** (key `k` on the host). Only the plugin (`rexgpu-xenos`) needs a build to test the backend.
