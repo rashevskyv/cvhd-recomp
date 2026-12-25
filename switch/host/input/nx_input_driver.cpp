@@ -15,14 +15,14 @@ namespace {
 
 constexpr DeviceId kPad = static_cast<DeviceId>(0x4E580000);  // "NX"
 
-// Positional mapping: the Switch's B/A/Y/X sit where the 360's A/B/X/Y sit.
+// A/B by label (Switch A confirms, B cancels); X/Y by position (Switch Y/X sit where the 360's X/Y sit).
 struct ButtonMap {
   uint64_t nx;
   uint16_t x360;
 };
 constexpr ButtonMap kButtons[] = {
-    {HidNpadButton_B, X_INPUT_GAMEPAD_A},
-    {HidNpadButton_A, X_INPUT_GAMEPAD_B},
+    {HidNpadButton_A, X_INPUT_GAMEPAD_A},
+    {HidNpadButton_B, X_INPUT_GAMEPAD_B},
     {HidNpadButton_Y, X_INPUT_GAMEPAD_X},
     {HidNpadButton_X, X_INPUT_GAMEPAD_Y},
     {HidNpadButton_Plus, X_INPUT_GAMEPAD_START},
