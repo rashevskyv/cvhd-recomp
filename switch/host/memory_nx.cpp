@@ -12,8 +12,10 @@
 
 #include <switch.h>
 
+#ifndef __SWITCH2__
 extern "C" char* fake_heap_start;  // libnx: newlib's sbrk works inside [start, end)
 extern "C" char* fake_heap_end;
+#endif
 
 #include <rex/memory/utils.h>
 #include <rex/system/xmemory.h>
@@ -68,6 +70,36 @@ bool in_mapped_block(uint64_t guest, size_t length) {
     return false;
 }
 
+#ifdef __SWITCH2__
+// Switch 2 (kaiHEN): homebrew has no code-memory SVCs, so no RAM can be placed at base + guest address. The arena is
+// one heap allocation of the 3 GB that the blocks span (0x00000000-0xBFFFFFFF); the views above it are folded and never
+// touched. ponytail: the gaps between the blocks (1.6 GB) are unused RAM; kaihenMapJitImage per block if the heap that
+// the loader gives is too small for the span.
+constexpr size_t kArenaSpan = 0xC0000000;
+
+void print_heap_state(const char* when) {
+    u64 heap_size = 0, total = 0, used = 0;
+    svcGetInfo(&heap_size, InfoType_HeapRegionSize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    std::printf("[nx_memory] heap %s: malloc has %llu MB, %llu MB free (the arena needs %zu MB in one piece); region "
+                "%llu MB; process %llu of %llu MB\n",
+                when, (unsigned long long)(heapGetTotalSize() >> 20), (unsigned long long)(heapGetFreeSize() >> 20),
+                kArenaSpan >> 20, (unsigned long long)(heap_size >> 20), (unsigned long long)(used >> 20),
+                (unsigned long long)(total >> 20));
+    std::fflush(stdout);
+    fsync(fileno(stdout));
+}
+
+bool map_block(Block& block) {
+    uint8_t* at = arena.base + block.guest_start;
+    std::memset(at, 0, block.size);
+    block.mapped = true;
+    std::printf("[nx_memory] guest 0x%llX, %zu MB at %p\n", (unsigned long long)block.guest_start, block.size >> 20,
+                static_cast<void*>(at));
+    return true;
+}
+#else
 // libnx's heap (newlib malloc) and the process memory, for the log: what a failed block allocation
 // had to work with.
 void print_heap_state(const char* when) {
@@ -129,6 +161,7 @@ bool map_block(Block& block) {
                 block.size >> 20, at);
     return true;
 }
+#endif  // __SWITCH2__
 
 }  // namespace
 
@@ -255,6 +288,21 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
     if (arena.base) {
         return 1;
     }
+#ifdef __SWITCH2__
+    print_heap_state("before the arena");
+    void* at = aligned_alloc(0x1000, kArenaSpan);
+    if (!at) {
+        // The SDK reports a failed memory setup, and main ends in the normal way (back to the loader).
+        std::printf("[nx] fatal: no %zu MB of RAM in one piece for the guest memory\n", kArenaSpan >> 20);
+        std::fflush(stdout);
+        fsync(fileno(stdout));
+        return kFileMappingHandleInvalid;
+    }
+    // arena.size stays the whole view range: a view above the span is an address for arithmetic only.
+    arena.base = static_cast<uint8_t*>(at);
+    arena.size = length;
+    std::printf("[nx_memory] arena: %zu MB at %p\n", kArenaSpan >> 20, at);
+#else
     virtmemLock();
     void* at = virtmemFindAslr(length, 0x10000);
     if (at) {
@@ -268,6 +316,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
     arena.base = static_cast<uint8_t*>(at);
     arena.size = length;
     std::printf("[nx_memory] reserved %zu MB at %p\n", length >> 20, at);
+#endif
     print_heap_state("before the blocks");
     return 1;
 }
@@ -322,6 +371,7 @@ bool UnmapFileView(FileMappingHandle handle, void* base_address, size_t length) 
 
 }  // namespace rex::memory
 
+#ifndef __SWITCH2__
 // Called first thing from userAppInit (switch_nx.cpp): the RAM behind every block in one piece.
 extern "C" void rex_nx_reserve_pool(void) {
     using namespace rex::memory;
@@ -358,6 +408,7 @@ extern "C" void rex_nx_reserve_pool(void) {
     std::free(big);
     print_heap_state("after the arena pool");
 }
+#endif
 
 // The host address of guest physical memory (the 0xA0000000 block), or null before it is mapped.
 extern "C" const uint8_t* rex_nx_physical_base(void) {

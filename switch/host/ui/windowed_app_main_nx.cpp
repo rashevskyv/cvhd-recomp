@@ -18,6 +18,10 @@
 #include <rex/ui/window_nx.h>
 #include <rex/ui/windowed_app.h>
 
+#ifdef __SWITCH2__
+extern "C" void rex_nx2_end_title(void);  // switch2/host/nx2_exit.cpp
+#endif
+
 namespace {
 // Step marks in sdmc:/switch/cvhd/cvhd_log.txt (stdout), flushed at once: a crash names the step.
 void step(const char* what) {
@@ -39,7 +43,11 @@ int main(int argc, char* argv[]) {
   const bool no_gpu = access("sdmc:/switch/cvhd/nogpu", F_OK) == 0;
   // The native renderer (src/gpu/deko3d_backend.cpp): the file sdmc:/switch/cvhd/deko3d selects it
   // (it wins over nogpu, so Eden's staging can keep both files).
+#ifdef __SWITCH2__
+  const bool deko3d = false;  // Switch 2: the SDK's Vulkan renderer only; the folder may come from a Switch 1 card
+#else
   const bool deko3d = access("sdmc:/switch/cvhd/deko3d", F_OK) == 0;
+#endif
   // Extra arguments, one per line, from sdmc:/switch/cvhd/args.txt (Eden gives no argv and the
   // config file path depends on argv[0]): e.g. --log_noisy=true --log_level=trace for a kernel trace.
   if (FILE* fp = std::fopen("sdmc:/switch/cvhd/args.txt", "r")) {
@@ -73,6 +81,10 @@ int main(int argc, char* argv[]) {
       // The guest clock without its mutex (rex::chrono::UpdateGuestClock locks one per mftb; console 0.177: the
       // game's workers waited on it in 5% of their samples). The time scalar is 1 here, so nothing is lost.
       "--clock_no_scaling=true",
+#ifdef __SWITCH2__
+      // The guest memory's GPU copy as one plain 512 MB buffer: no reference port binds sparse memory with OunceVK.
+      "--vulkan_sparse_shared_memory=false",
+#endif
   };
   if (deko3d) {
     defaults.push_back("--gpu_backend=deko3d");
@@ -101,7 +113,12 @@ int main(int argc, char* argv[]) {
 
   int result;
   {
+#ifdef __SWITCH2__
+    // Never destroyed: a thread that outlives the teardown may still call it (switch2/host/nx2_exit.cpp ends it).
+    rex::ui::NXWindowedAppContext& app_context = *new rex::ui::NXWindowedAppContext;
+#else
     rex::ui::NXWindowedAppContext app_context;
+#endif
     if (!app_context.Initialize()) {
       return EXIT_FAILURE;
     }
@@ -122,8 +139,14 @@ int main(int argc, char* argv[]) {
       step("OnInitialize failed");
       result = EXIT_FAILURE;
     }
+#ifdef __SWITCH2__
+    rex_nx2_end_title();
+#endif
     app->InvokeOnDestroy();
     step("app destroyed");
+#ifdef __SWITCH2__
+    app.release();  // as the context above; then main returns to the loader
+#endif
   }
   return result;
 }

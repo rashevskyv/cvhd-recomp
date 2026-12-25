@@ -67,7 +67,7 @@ endif()
 # PC builds use the SDK's Vulkan renderer, and the stand-in is not kept in step with the Switch backend (0.291: link errors).
 option(CVHD_DK_GL_HOST "Linux: the deko3d backend over OpenGL (test host)" OFF)
 set(REXGPU_XENOS_EXTRA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/trace_backend.cpp")
-if(NINTENDO_SWITCH)
+if(NINTENDO_SWITCH AND NOT NINTENDO_SWITCH2)  # Switch 2: no deko3d, the SDK's Vulkan renderer
     list(APPEND REXGPU_XENOS_EXTRA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/deko3d_backend.cpp")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CVHD_DK_GL_HOST)
     # The same backend over an OpenGL stand-in for libdeko3d (headless EGL, Mesa): a Linux test host
@@ -164,7 +164,21 @@ if(NINTENDO_SWITCH)
     )
     # zstd, expat and zlib from devkitPro portlibs (the SDK links them on Linux through the system).
     # deko3d (libnx's native GPU API) for the deko3d backend (src/gpu/deko3d_backend.cpp).
-    target_link_libraries(cvhd PRIVATE "${NVK_SDK}/lib/libvulkan.a" deko3d lz4 zstd expat z nx m stdc++)
+    if(NINTENDO_SWITCH2)
+        # Switch 2 (switch2/build.sh): the Switch layer with __SWITCH2__ set, OunceVK, and an exit that ends every thread.
+        target_sources(cvhd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/switch2/host/nx2_exit.cpp")
+        target_link_options(cvhd PRIVATE
+            -Wl,--wrap=exit
+            -Wl,--wrap=abort
+            -Wl,--wrap=__syscall_thread_exit
+            -Wl,--wrap=__syscall_cond_signal
+            -Wl,--wrap=__syscall_cond_wait
+            -Wl,--wrap=__syscall_cond_wait_recursive
+        )
+        target_link_libraries(cvhd PRIVATE vulkan lz4 zstd expat z nx m stdc++)
+    else()
+        target_link_libraries(cvhd PRIVATE "${NVK_SDK}/lib/libvulkan.a" deko3d lz4 zstd expat z nx m stdc++)
+    endif()
     # nx_create_nro takes no NAME/AUTHOR/VERSION (it silently made a default NACP: "cvhd",
     # "Unspecified Author", 1.0.0 until 0.55): the NACP is generated here and handed to it.
     nx_generate_nacp(cvhd.nacp NAME "Castlevania HD" AUTHOR "cvhd-recomp" VERSION "${CVHD_VERSION}")

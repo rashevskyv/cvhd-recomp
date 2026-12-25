@@ -324,7 +324,7 @@ class TraceGraphicsSystem : public GraphicsSystem {
 
 }  // namespace rex::graphics::trace
 
-#if defined(__SWITCH__) || defined(__linux__)
+#if (defined(__SWITCH__) && !defined(__SWITCH2__)) || defined(__linux__)  // Switch 2: Vulkan only
 namespace rex::graphics::deko {
 // deko3d_backend.cpp: always linked on the Switch; on Linux only with -DCVHD_DK_GL_HOST=ON (weak: null without it).
 // The Switch reference must stay strong: a weak one never pulls deko3d_backend.o out of the static plugin
@@ -341,7 +341,7 @@ extern "C" rex::system::IGraphicsSystem* rex_gpu_extra_backend(const char* name)
   if (name && std::strcmp(name, "trace") == 0) {
     return new rex::graphics::trace::TraceGraphicsSystem();
   }
-#if defined(__SWITCH__) || defined(__linux__)
+#if (defined(__SWITCH__) && !defined(__SWITCH2__)) || defined(__linux__)
   if (name && std::strcmp(name, "deko3d") == 0 && &rex::graphics::deko::CreateDeko3dGraphicsSystem) {
     return rex::graphics::deko::CreateDeko3dGraphicsSystem();
   }

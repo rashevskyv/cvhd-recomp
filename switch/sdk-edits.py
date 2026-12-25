@@ -412,7 +412,11 @@ reps = [
      '  ~WaitScope() {' + NL +
      '    const uint64_t dt = armGetSystemTick() - t0;' + NL +
      '    rex_nx_waited_add(dt);  // the busy/frame line (always)' + NL +
+     '#ifdef __SWITCH2__' + NL +
+     '    if (rex_nx_waitprof) RecordWait(obj, armTicksToNs(dt) / 1000);  // 31.25 MHz there' + NL +
+     '#else' + NL +
      '    if (rex_nx_waitprof) RecordWait(obj, dt * 1000 / 19200);  // ticks at 19.2 MHz -> us' + NL +
+     '#endif' + NL +
      '  }' + NL +
      '};' + NL +
      '}  // namespace nxprof' + NL +
@@ -987,7 +991,8 @@ edit('src/core/clock_posix.cpp', [
      'static inline uint64_t nx_system_tick() {' + NL + '  uint64_t v;' + NL +
      '  __asm__ __volatile__("mrs %0, cntpct_el0" : "=r"(v));' + NL + '  return v;' + NL + '}' + NL + '#endif' + NL + NL +
      'namespace rex::chrono {' + NL + NL + 'uint64_t Clock::host_tick_frequency_platform() {' + NL +
-     '#if REX_PLATFORM_SWITCH' + NL + '  return 19200000ull;  // armGetSystemTickFreq()' + NL + '#elif defined(__APPLE__)' + NL),
+     '#ifdef __SWITCH2__' + NL + '  return 31250000ull;  // armGetSystemTickFreq()' + NL +
+     '#elif REX_PLATFORM_SWITCH' + NL + '  return 19200000ull;  // armGetSystemTickFreq()' + NL + '#elif defined(__APPLE__)' + NL),
     ('uint64_t Clock::host_tick_count_platform() {' + NL + '#ifdef __APPLE__' + NL,
      'uint64_t Clock::host_tick_count_platform() {' + NL + '#if REX_PLATFORM_SWITCH' + NL + '  return nx_system_tick();' + NL + '#elif defined(__APPLE__)' + NL),
 ])
@@ -2008,3 +2013,65 @@ edit('src/system/kernel_state.cpp', [
      '        auto lib_it = module_libraries_.find(key);' + NL),
 ])
 print('changed (35):', *changed, sep=NL + '  ')
+
+# --- 36. Switch 2 (switch2/build.sh; everything under __SWITCH2__ / NINTENDO_SWITCH2, the other builds see no change).
+# The loader runs every NRO in one process, so the program has to end its threads and give the GPU back before main returns
+# (switch2/host/nx2_exit.cpp): the Switch 1 build ends the process instead. Not run on a console yet. ----------------------
+edit('CMakeLists.txt', [
+    ("# Build config as compile definition (multi-config generators don't know config at configure time)" + NL,
+     'if(NINTENDO_SWITCH2)' + NL +
+     '    set(REX_PLATFORM "switch2-arm64")  # its own out/ folder: never the Switch 1 libraries' + NL +
+     'endif()' + NL + NL +
+     "# Build config as compile definition (multi-config generators don't know config at configure time)" + NL),
+])
+edit('src/core/clock_posix.cpp', [
+    ('#if REX_PLATFORM_SWITCH' + NL + '  return 19200000ull;  // armGetSystemTickFreq()' + NL,
+     '#ifdef __SWITCH2__' + NL + '  return 31250000ull;  // armGetSystemTickFreq()' + NL +
+     '#elif REX_PLATFORM_SWITCH' + NL + '  return 19200000ull;  // armGetSystemTickFreq()' + NL),
+], must=False)
+edit('src/graphics/command_processor.cpp', [
+    ('namespace rex::graphics {' + NL,
+     '#ifdef __SWITCH2__' + NL +
+     'extern "C" volatile unsigned rex_nx_swaps;  // switch_nx.cpp: the busy/frame line divides by it' + NL +
+     '#endif' + NL + NL + 'namespace rex::graphics {' + NL),
+    ('  rex::perf::Profiler::Flip();' + NL + NL + '  // Xenia-specific VdSwap hook.' + NL,
+     '#ifdef __SWITCH2__' + NL + '  rex_nx_swaps = rex_nx_swaps + 1;' + NL + '#endif' + NL +
+     '  rex::perf::Profiler::Flip();' + NL + NL + '  // Xenia-specific VdSwap hook.' + NL),
+    ('    if (!matched) {' + NL + '      // Wait.' + NL + '      cp_stats.wait_polls++;' + NL,
+     '#ifdef __SWITCH2__' + NL +
+     '    if (!matched && !worker_running_) return false;  // the exit: the game that would write the word has ended' + NL +
+     '#endif' + NL +
+     '    if (!matched) {' + NL + '      // Wait.' + NL + '      cp_stats.wait_polls++;' + NL),
+])
+edit('src/graphics/graphics_system.cpp', [
+    ('void GraphicsSystem::Shutdown() {' + NL,
+     'void GraphicsSystem::Shutdown() {' + NL +
+     '#ifdef __SWITCH2__' + NL +
+     '  vsync_worker_running_ = false;  // it uses the command processor, which goes first' + NL +
+     '#endif' + NL),
+])
+edit('src/system/kernel_state.cpp', [
+    ('  constexpr uint32_t kCooperativeExitTimeoutMs = 200;' + NL,
+     '#ifdef __SWITCH2__' + NL +
+     '  constexpr uint32_t kCooperativeExitTimeoutMs = 3000;  // no process end behind it that takes the stragglers' + NL +
+     '#else' + NL + '  constexpr uint32_t kCooperativeExitTimeoutMs = 200;' + NL + '#endif' + NL),
+])
+edit('src/ui/rex_app.cpp', [
+    ('  if (module_thread_.joinable()) {' + NL + '    module_thread_.join();' + NL + '  }' + NL,
+     '#ifdef __SWITCH2__' + NL +
+     '  if (module_thread_.joinable()) module_thread_.detach();  // it waits for a guest thread that may not end' + NL +
+     '#else' + NL +
+     '  if (module_thread_.joinable()) {' + NL + '    module_thread_.join();' + NL + '  }' + NL + '#endif' + NL),
+    ('  window_.reset();' + NL + '  runtime_.reset();' + NL + '}' + NL,
+     '  window_.reset();' + NL +
+     '#ifdef __SWITCH2__' + NL +
+     '  // Only what the next program in this process needs: the Vulkan device and the audio. The objects stay in memory' + NL +
+     '  // (the loader takes the heap back): a guest thread that has not ended yet may still use them.' + NL +
+     '  if (runtime_) {' + NL +
+     '    if (runtime_->graphics_system()) runtime_->graphics_system()->Shutdown();' + NL +
+     '    if (runtime_->audio_system()) runtime_->audio_system()->Shutdown();' + NL +
+     '    (void)runtime_.release();' + NL +
+     '  }' + NL +
+     '#else' + NL + '  runtime_.reset();' + NL + '#endif' + NL + '}' + NL),
+])
+print('changed (36):', *changed, sep=NL + '  ')

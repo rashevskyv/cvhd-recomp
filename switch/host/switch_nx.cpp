@@ -28,14 +28,18 @@ u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 u32 __nx_exception_ignoredebug = 1;
 // nvdrv's transfer memory: libnx gives 8 MB; the N64 port needed 32 MB on hardware.
 u32 __nx_nv_transfermem_size = 0x2000000;
+const uint8_t* rex_nx_physical_base(void);  // memory_nx.cpp: the physical (0xA0000000) block
+#ifdef __SWITCH2__
+void rex_nx2_thread_start(void);  // switch2/host/nx2_exit.cpp: the thread that called this runs main
+#else
 // membench_nx.cpp
 void rex_nx_membench(void);
-// memory_nx.cpp: the RAM behind the guest memory, taken first; the physical (0xA0000000) block.
+// memory_nx.cpp: the RAM behind the guest memory, taken first.
 void rex_nx_reserve_pool(void);
-const uint8_t* rex_nx_physical_base(void);
 // libnx's heap bounds (newlib.c).
 extern char* fake_heap_start;
 extern char* fake_heap_end;
+#endif
 // Counted by the SDK's command processor (sdk-edits.py, WAIT_REG_MEM), printed every 2 s here.
 volatile uint64_t rex_nx_wait_polls = 0, rex_nx_wait_sleep_ms = 0, rex_nx_wait_yields = 0, rex_nx_wait_slept_ticks = 0;
 // WAIT_REG_MEM polls spin this long (ticks at 19.2 MHz) before the 1 ms sleeps: file sdmc:/switch/cvhd/cpspin_us, default 300.
@@ -66,6 +70,32 @@ const char* const kDataDir = "sdmc:/switch/cvhd";
 Thread log_flush_thread;
 volatile bool log_flush_running = false;
 
+#ifdef __SWITCH2__
+// Switch 2 (kaiHEN): no clock control. The process's cores, from the kernel (never assume 0-2 there).
+u64 process_core_mask() {
+    static u64 mask = 0;
+    if (mask == 0 && (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || mask == 0)) mask = 1;
+    return mask;
+}
+
+// The n-th core of the process, counted round.
+int process_core(unsigned n) {
+    u64 mask = process_core_mask();
+    for (n %= unsigned(__builtin_popcountll(mask)); n > 0; n--) mask &= mask - 1;
+    return __builtin_ctzll(mask);
+}
+
+// A libnx thread at `priority`, or at the caller's own priority when the process may not use that level.
+bool start_host_thread(Thread* thread, ThreadFunc func, int priority) {
+    s32 own = 0x3B;
+    svcGetThreadPriority(&own, CUR_THREAD_HANDLE);
+    if (R_FAILED(threadCreate(thread, func, nullptr, nullptr, 0x4000, priority, -2)) &&
+        R_FAILED(threadCreate(thread, func, nullptr, nullptr, 0x4000, own, -2))) {
+        return false;
+    }
+    return R_SUCCEEDED(threadStart(thread));
+}
+#else
 // CPU 1785 MHz (the highest), GPU 768 MHz (docked's rate), memory 1600 MHz, as the Xbox ports do.
 // The old rates come back on exit.
 struct Clock {
@@ -158,6 +188,7 @@ void restore_clocks() {
 [[noreturn]] void end_process(int) {
     svcExitProcess();
 }
+#endif  // __SWITCH2__
 
 // Per-thread CPU time (svcGetInfo ThreadTickCount) for the 2-s profile line: which thread burns the
 // time, the guest's, the GPU command processor's or another. Threads register in the create wrap
@@ -596,7 +627,9 @@ void log_flush_loop(void*) {
                 last_fp = fp;
             }
             last_profile = now;
+#ifndef __SWITCH2__
             keep_clocks();
+#endif
         }
         std::fflush(stdout);
         fsync(fileno(stdout));
@@ -620,9 +653,13 @@ void open_log() {
     stderr = stdout;
     log_flush_running = true;
     // Above the game's threads, on core 0 (never core 3). It sleeps between flushes.
+#ifdef __SWITCH2__
+    start_host_thread(&log_flush_thread, log_flush_loop, 0x20);
+#else
     if (R_SUCCEEDED(threadCreate(&log_flush_thread, log_flush_loop, nullptr, nullptr, 0x4000, 0x20, 0))) {
         threadStart(&log_flush_thread);
     }
+#endif
     {
         // Default 0 since 0.207: the 300 us spin of 0.189-0.206 held core 1 at priority 0x28 for up to 8 polls a frame
         // and is the one scheduling change between 0.187 (smooth ~50 fps) and 0.200 (40-45, 17/33 ms alternation).
@@ -631,7 +668,11 @@ void open_log() {
             if (std::fscanf(f, "%u", &us) != 1) us = 0;
             std::fclose(f);
         }
+#ifdef __SWITCH2__
+        rex_nx_cp_spin_ticks = armNsToTicks(u64(us) * 1000);  // 31.25 MHz there
+#else
         rex_nx_cp_spin_ticks = uint64_t(us) * 192 / 10;  // armGetSystemTick: 19.2 MHz
+#endif
         std::printf("[nx] WAIT_REG_MEM polls spin %u us before they sleep (file sdmc:/switch/cvhd/cpspin_us, 0 = off)\n", us);
         unsigned sleep_us = 100;
         if (FILE* f = std::fopen("sdmc:/switch/cvhd/cpsleep_us", "r")) {
@@ -644,9 +685,13 @@ void open_log() {
     rex_nx_waitprof = access("sdmc:/switch/cvhd/prof", F_OK) == 0;
     std::printf("[nx] wait profile and PC sampler %s\n", rex_nx_waitprof ? "on (file sdmc:/switch/cvhd/prof)" : "off (file sdmc:/switch/cvhd/prof turns them on)");
     sampler_running = rex_nx_waitprof;
+#ifdef __SWITCH2__
+    if (sampler_running) start_host_thread(&sampler_thread, sampler_loop, 0x1C);
+#else
     if (sampler_running && R_SUCCEEDED(threadCreate(&sampler_thread, sampler_loop, nullptr, nullptr, 0x4000, 0x1C, 0))) {
         threadStart(&sampler_thread);
     }
+#endif
 }
 
 }  // namespace
@@ -702,6 +747,18 @@ extern "C" void userAppInit(void) {
     u64 total = 0, used = 0;
     svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+#ifdef __SWITCH2__
+    // memory_nx.cpp takes the guest memory from this heap (3 GB in one piece): the first lines to read when it fails.
+    std::printf("[nx] Switch 2 build. memory: pool %llu MB, %llu MB used at start; heap %llu MB, %llu MB free\n",
+                (unsigned long long)(total >> 20), (unsigned long long)(used >> 20),
+                (unsigned long long)(heapGetTotalSize() >> 20), (unsigned long long)(heapGetFreeSize() >> 20));
+    std::printf("[nx] cores: mask 0x%llX; system tick %llu Hz\n", (unsigned long long)process_core_mask(),
+                (unsigned long long)armGetSystemTickFreq());
+    std::fflush(stdout);
+    fsync(fileno(stdout));
+    appletSetAutoSleepDisabled(true);
+    rex_nx2_thread_start();
+#else
     // "used" counts libnx's heap, which takes almost all of the pool at start (fake_heap_*).
     std::printf("[nx] memory: pool %llu MB, %llu MB used at start (the heap itself: %llu MB)\n",
                 (unsigned long long)(total >> 20), (unsigned long long)(used >> 20),
@@ -711,6 +768,7 @@ extern "C" void userAppInit(void) {
     appletSetAutoSleepDisabled(true);
     raise_clocks();
     envSetExitFuncPtr(end_process);
+#endif
     register_thread(threadGetSelf(), "main");
     const bool rm_spin = access("sdmc:/switch/cvhd/nospin", F_OK) != 0;
     rex_nx_rm_spin_enable(rm_spin);
@@ -731,8 +789,10 @@ extern "C" void userAppInit(void) {
     all_cores = access("sdmc:/switch/cvhd/core12", F_OK) != 0;
     std::printf("[nx] guest threads on cores %s (file sdmc:/switch/cvhd/core12 = 1-2)\n", all_cores ? "0-2" : "1-2");
     std::printf("[nx] thread placement %s\n", pinning ? "on (sdmc:/switch/cvhd/nopin turns it off)" : "off (nopin)");
+#ifndef __SWITCH2__
     // Is the guest arena's memory as fast as malloc memory? (membench_nx.cpp, ~1 s, once.)
     rex_nx_membench();
+#endif
 }
 
 // Cores and priorities by thread name (Horizon: lower number = more urgent; only 0x3B is time-sliced,
@@ -846,6 +906,24 @@ void place_thread(Handle handle, const char* name) {
                 if (t.thread && t.handle == handle) priority = effective_priority(t);
             }
             mutexUnlock(&nx_threads_lock);
+#ifdef __SWITCH2__
+            // The table's cores are the process's first, second and third core here; the game's other threads are dealt
+            // over the rest. The mask stays the whole process: a preferred core, not a prison (nothing was measured yet).
+            // A level that the process may not use is refused and the thread keeps the one it has: the line shows it.
+            {
+                static std::atomic<unsigned> dealt2{0};
+                const unsigned cores = unsigned(__builtin_popcountll(process_core_mask()));
+                const int core2 = process_core(p.core >= 0   ? unsigned(p.core)
+                                               : cores > 3 ? 3 + dealt2.fetch_add(1) % (cores - 3)
+                                                           : dealt2.fetch_add(1));
+                svcSetThreadPriority(handle, priority);
+                const Result rc = svcSetThreadCoreMask(handle, core2, u32(process_core_mask()));
+                s32 now = -1;
+                svcGetThreadPriority(&now, handle);
+                std::printf("[nx] thread \"%s\": priority 0x%X (asked 0x%X), core %d (rc 0x%X)\n", name, now, priority, core2, rc);
+                return;
+            }
+#endif
             svcSetThreadPriority(handle, priority);
             const u64 mask = (all_cores && p.mask == 0x6) ? 0x7 : p.mask;
             static const int deal[3] = {0, 2, 1};
@@ -899,11 +977,47 @@ extern "C" void userAppExit(void) {
     log_flush_running = false;
     threadWaitForExit(&log_flush_thread);
     threadClose(&log_flush_thread);
+#ifndef __SWITCH2__
     restore_clocks();
+#endif
     std::fflush(stdout);
     fsync(fileno(stdout));
 }
 
+#ifdef __SWITCH2__
+// For the exit (switch2/host/nx2_exit.cpp): the threads made with pthread_create / std::thread that still live, the
+// calling one left out. `names` gets their names.
+extern "C" unsigned rex_nx2_live_threads(char* names, size_t size) {
+    unsigned live = 0;
+    size_t n = 0;
+    if (size) names[0] = 0;
+    const Thread* self = threadGetSelf();
+    mutexLock(&nx_threads_lock);
+    for (const NxThread& t : nx_threads) {
+        if (t.thread == nullptr || t.thread == self) continue;
+        live++;
+        if (n + sizeof(t.name) + 2 < size) n += size_t(std::snprintf(names + n, size - n, " \"%s\"", t.name));
+    }
+    mutexUnlock(&nx_threads_lock);
+    return live;
+}
+
+// The calling thread is about to end: its slot is free again.
+extern "C" void rex_nx2_thread_gone(void) {
+    const Thread* self = threadGetSelf();
+    mutexLock(&nx_threads_lock);
+    for (NxThread& t : nx_threads)
+        if (t.thread == self) t.thread = nullptr;
+    mutexUnlock(&nx_threads_lock);
+}
+
+// The very last step: only svcs, no locks (a paused thread may hold any lock).
+extern "C" void rex_nx2_pause_threads(void) {
+    const Thread* self = threadGetSelf();
+    for (const NxThread& t : nx_threads)
+        if (t.thread && t.thread != self) svcSetThreadActivity(t.handle, ThreadActivity_Paused);
+}
+#else
 // The way out (the settings menu's EXIT GAME, HOME -> Close, the game's own title end), from hcu-switch 8703eba and
 // 613eed9. Neither the SDK's teardown nor a plain libnx exit may run with the other threads alive: _exit(0)
 // (0.248-0.254) closed nvdrv/audout/hid under the GPU command thread and the audio threads (console 0.254: the error
@@ -930,6 +1044,7 @@ extern "C" [[noreturn]] void rex_nx_quick_exit(const char* why) {
         serviceDispatch(appletGetServiceSession_SelfController(), 0);  // ISelfController::Exit
     __libnx_exit(0);
 }
+#endif  // __SWITCH2__
 
 // libnx gives a thread made without a stack size only 128 KB (every std::thread). The linker
 // sends pthread_create's call here (CMakeLists.txt, --wrap) to raise it to 2 MB.
@@ -945,11 +1060,23 @@ extern "C" int __real___syscall_thread_create(void** thread, void* (*func)(void*
 struct ThreadStart {
     void* (*func)(void*);
     void* arg;
+#ifdef __SWITCH2__
+    std::atomic<bool> registered{false};
+#endif
 };
 
 static void* spread_and_run(void* p) {
+#ifdef __SWITCH2__
+    // The slot is freed when the thread ends (rex_nx2_thread_gone), so it must exist first: a short thread would
+    // otherwise end before its creator registers it, and stay in the table for good.
+    auto* const heap_start = static_cast<ThreadStart*>(p);
+    while (!heap_start->registered.load(std::memory_order_acquire)) svcSleepThread(50'000);
+    const struct { void* (*func)(void*); void* arg; } start{heap_start->func, heap_start->arg};
+    delete heap_start;
+#else
     ThreadStart start = *static_cast<ThreadStart*>(p);
     delete static_cast<ThreadStart*>(p);
+#endif
     // Named (and placed) by the creator before this ran? Then keep that placement; otherwise deal
     // the thread over cores 0-2 round robin.
     char name[40] = "thread";
@@ -966,10 +1093,19 @@ static void* spread_and_run(void* p) {
         place_thread(CUR_THREAD_HANDLE, name);
     } else {
         static std::atomic<int> next{1};
+#ifdef __SWITCH2__
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, process_core(unsigned(next.fetch_add(1, std::memory_order_relaxed))),
+                             u32(process_core_mask()));
+    }
+    void* const result = start.func(start.arg);
+    rex_nx2_thread_gone();
+    return result;
+#else
         const int core = next.fetch_add(1, std::memory_order_relaxed) % 3;
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 0x7);
     }
     return start.func(start.arg);
+#endif
 }
 
 extern "C" int __wrap___syscall_thread_create(void** thread, void* (*func)(void*), void* arg, void* stack_addr,
@@ -977,12 +1113,23 @@ extern "C" int __wrap___syscall_thread_create(void** thread, void* (*func)(void*
     if (stack_addr == nullptr && stack_size < min_thread_stack) {
         stack_size = min_thread_stack;
     }
+#ifdef __SWITCH2__
+    auto* const start = new ThreadStart{func, arg};
+    const int rc = __real___syscall_thread_create(thread, spread_and_run, start, stack_addr, stack_size);
+    if (rc != 0) {
+        delete start;
+        return rc;
+    }
+    register_thread(static_cast<Thread*>(*thread), "thread");
+    start->registered.store(true, std::memory_order_release);
+#else
     const int rc = __real___syscall_thread_create(thread, spread_and_run, new ThreadStart{func, arg},
                                                   stack_addr, stack_size);
     if (rc == 0 && thread != nullptr && *thread != nullptr) {
         // libnx's pthread_t is its Thread*; the SDK names it right after this call.
         register_thread(static_cast<Thread*>(*thread), "thread");
     }
+#endif
     return rc;
 }
 

@@ -22,6 +22,10 @@ WindowNX::~WindowNX() {
 bool WindowNX::OpenImpl() {
   nx_app_context().RegisterWindow(this);
   u32 width = 0, height = 0;
+#ifdef __SWITCH2__
+  // The game renders 720p and both screens are at least 1080p there. SDL's Switch 2 port sets the same size.
+  nwindowSetDimensions(nwindowGetDefault(), 1920, 1080);
+#endif
   if (R_FAILED(nwindowGetDimensions(nwindowGetDefault(), &width, &height)) || !width || !height) {
     width = 1280;
     height = 720;

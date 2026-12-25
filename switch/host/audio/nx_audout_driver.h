@@ -30,6 +30,9 @@
 #include <rex/audio/downmix.h>
 #include <rex/thread.h>
 
+#ifdef __SWITCH2__
+extern "C" bool rex_nx_exit_requested(void);  // switch2/host/nx2_exit.cpp
+#endif
 
 namespace rex::audio::nop {
 
@@ -169,12 +172,17 @@ class NxAudout {
     pthread_setname_np(pthread_self(), "Audio Driver");
     // Above the guest's time-sliced threads, below the GPU command processor (0x28); core 2 like the audio worker.
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x29);
+#ifndef __SWITCH2__
     svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 0x4);
+#endif
     if (R_FAILED(audoutInitialize()) || R_FAILED(audoutStartAudioOut())) {
       std::printf("[nx] audio: audout failed to start, the frames are consumed without a device\n");
       std::fflush(stdout);
       for (;;) {  // like the silent driver: the guest's audio clock still runs
         svcSleepThread(5'333'000);
+#ifdef __SWITCH2__
+        if (rex_nx_exit_requested()) return;
+#endif
         static float tmp[kNxFrameFloats];
         std::lock_guard<std::mutex> lock(mutex_);
         for (NxAudoutDriver* d : drivers_) d->Pop(tmp);
@@ -197,6 +205,13 @@ class NxAudout {
     for (;;) {
       AudioOutBuffer* released = nullptr;
       u32 count = 0;
+#ifdef __SWITCH2__
+      if (rex_nx_exit_requested()) {  // the loader keeps the process: the device must be closed here
+        audoutStopAudioOut();
+        audoutExit();
+        return;
+      }
+#endif
       Result rc = audoutWaitPlayFinish(&released, &count, 100'000'000ULL);
       if (R_SUCCEEDED(rc) && released && count) {  // the first released buffer; more come back on the next wait
         Fill(*released);

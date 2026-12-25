@@ -4,7 +4,12 @@
 #include <rex/system/kernel_state.h>
 #include <rex/ui/window_nx.h>
 
+#ifdef __SWITCH2__
+extern "C" void rex_nx_quick_exit(const char* why);  // switch2/host/nx2_exit.cpp: sets the flag below
+extern "C" bool rex_nx_exit_requested(void);
+#else
 extern "C" [[noreturn]] void rex_nx_quick_exit(const char* why);  // switch/host/switch_nx.cpp
+#endif
 
 namespace rex::ui {
 
@@ -24,6 +29,13 @@ int NXWindowedAppContext::RunMainMessageLoop() {
     // teardown raced the GPU command thread (hcu-switch 0.246).
     if (!appletMainLoop()) rex_nx_quick_exit("the system asked the application to exit (HOME -> Close)");
     if (auto* ks = REX_KERNEL_STATE(); ks && ks->is_terminating_title()) rex_nx_quick_exit("the game ended the title");
+#ifdef __SWITCH2__
+    if (rex_nx_exit_requested()) {
+      // Runs what other threads queued and refuses more: nobody waits for this thread during the teardown.
+      QuitFromUIThread();
+      break;
+    }
+#endif
     // Wake on a request (paint, deferred function, quit) or every 16 ms for the applet pump.
     waitSingle(waiterForUEvent(&wake_event_), 16'000'000ULL);
     ExecutePendingFunctionsFromUIThread();

@@ -40,6 +40,10 @@ breaks it).
 
 Logs: `sdmc:/switch/cvhd/cvhd_log.txt` and `cvhd_rex_log.txt`.
 
+**Nintendo Switch 2** (homebrew under kaiHEN; **experimental: not run on a console yet**, no release, build it yourself):
+the same folder and game files as on the Switch, without `deko3d` and `shaders/` (this build draws with Vulkan, OunceVK).
+The port's settings menu is not drawn. Hold L3 + R3 for one second to leave the game.
+
 **Windows 10/11 x64 and Linux x86-64** (a GPU with Vulkan 1.1):
 1. Unpack the zip (Windows) or the tar.gz (Linux).
 2. Put `default.xex` and `data/` into a folder `game/` next to `cvhd.exe` (Linux: next to `cvhd`). Builds after
@@ -141,7 +145,8 @@ screen: clear the checkbox to mirror the game there.
 
 ## Build
 
-Switch: `switch/build.sh` in WSL (devkitA64 and libnx; the SDK patches are in `switch/sdk-edits.py`). Linux:
+Switch: `switch/build.sh` in WSL (devkitA64 and libnx; the SDK patches are in `switch/sdk-edits.py`). Switch 2:
+`switch2/build.sh` (also `libounce`, `ouncevk` and `libkaihen` from devkitPro's `[ounce]` repository). Linux:
 `cmake --preset linux-amd64-release` (clang 18+). Windows: clang with the MSVC target and the VS 2022 Build Tools
 (the method of the Guardian Heroes port). Android: `android/build.sh` in WSL or Linux (NDK r27c, build-tools 34.0.0,
 platform android-34, JDK 17, no Gradle; it takes the generated code and the `rexglue` CLI of the Linux build; the SDK side

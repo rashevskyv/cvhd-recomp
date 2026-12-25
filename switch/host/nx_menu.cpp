@@ -4,7 +4,11 @@
 // underneath and sees an idle pad. Drawn by the present pass as a text grid (rex_nx_menu_overlay).
 #include <rex/nx_menu.h>
 
+#ifdef __SWITCH2__
+extern "C" void rex_nx_quick_exit(const char* why);  // switch2/host/nx2_exit.cpp: sets a flag for the UI loop
+#else
 extern "C" [[noreturn]] void rex_nx_quick_exit(const char* why);  // switch/host/switch_nx.cpp
+#endif
 
 #include <switch.h>
 
@@ -220,6 +224,18 @@ extern "C" int rex_nx_menu_input(uint16_t buttons, int16_t lx, int16_t ly) {
   uint16_t edge = b & ~g_prev;
   g_prev = b;
   const uint64_t now = NowMs();
+#ifdef __SWITCH2__
+  // ponytail: the menu is drawn by the deko3d backend's present pass, and this build draws with Vulkan. So no menu:
+  // L3+R3 held for one second leaves the game, and the settings are the ones in settings.txt.
+  static uint64_t held_since = 0;
+  if ((b & kChord) != kChord) {
+    held_since = 0;
+    return 0;
+  }
+  if (held_since == 0) held_since = now;
+  if (now - held_since >= 1000) rex_nx_quick_exit("L3+R3 held");
+  return 1;  // the game sees an idle pad
+#endif
   if ((b & kChord) == kChord && (edge & kChord)) {
     g_open = !g_open;
     g_armed = false;

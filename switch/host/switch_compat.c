@@ -47,8 +47,14 @@ int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t*
     if (thread != pthread_self() || cpuset->bits == 0) {
         return 0;
     }
+#ifdef __SWITCH2__
+    u64 mask = 0; /* the process's own cores */
+    svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    mask &= cpuset->bits;
+#else
     /* Never core 3: the system's. */
     u64 mask = cpuset->bits & 0x7;
+#endif
     if (mask == 0) {
         return 0;
     }
@@ -60,7 +66,12 @@ int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t*
 int pthread_getaffinity_np(pthread_t thread, size_t cpusetsize, cpu_set_t* cpuset) {
     (void)thread;
     (void)cpusetsize;
+#ifdef __SWITCH2__
+    u64 mask = 0;
+    cpuset->bits = R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && mask ? mask : 1;
+#else
     cpuset->bits = 0x7;
+#endif
     return 0;
 }
 
@@ -178,6 +189,15 @@ void __real_rmutexUnlock(RMutex* m);
 volatile unsigned long long rex_nx_rm_contended, rex_nx_rm_sleeps, rex_nx_rm_yields;
 static int rm_spin = 1;
 
+/* 20 us and 500 us in system ticks: 19.2 MHz on the Switch, 31.25 MHz on the Switch 2. */
+#ifdef __SWITCH2__
+#define RM_SPIN_TICKS 625
+#define RM_YIELD_TICKS 15625
+#else
+#define RM_SPIN_TICKS 384
+#define RM_YIELD_TICKS 9600
+#endif
+
 void rex_nx_rm_spin_enable(int on) {
     rm_spin = on;
 }
@@ -195,16 +215,16 @@ void __wrap_rmutexLock(RMutex* m) {
     u32 expected = 0;
     if (!__atomic_compare_exchange_n(&m->lock, &expected, self, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
         __atomic_fetch_add(&rex_nx_rm_contended, 1, __ATOMIC_RELAXED);
-        const u64 t0 = armGetSystemTick();  /* 19.2 MHz */
+        const u64 t0 = armGetSystemTick();
         for (;;) {
             if (__atomic_load_n(&m->lock, __ATOMIC_RELAXED) == 0) {
                 expected = 0;
                 if (__atomic_compare_exchange_n(&m->lock, &expected, self, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
             }
             const u64 waited = armGetSystemTick() - t0;
-            if (waited < 384) {           /* 20 us */
+            if (waited < RM_SPIN_TICKS) {
                 __asm__ volatile("yield");
-            } else if (waited < 9600) {   /* 500 us */
+            } else if (waited < RM_YIELD_TICKS) {
                 __atomic_fetch_add(&rex_nx_rm_yields, 1, __ATOMIC_RELAXED);
                 svcSleepThread(-1);       /* YieldWithCoreMigration */
             } else {
