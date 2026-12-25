@@ -2269,3 +2269,28 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   9fb7fe9caaadc81bb73fd2c7fddb29243d99879b, 59 files in `shaders/`. The fix for #3 is in `shaders/` and in the NRO:
   copy both. The codegen step needs `out/linux-amd64/Release/rexglue` in the SDK (a link to `../rexglue` now).
   **Do not release this stage**: it was built before the review's fixes (two shaders, the installer). Build again.
+
+### 2026-12-25: Android arm64 APK, second-screen panel (built and checked statically, NOT run on a device)
+
+- **How**: `android/build.sh` (no Gradle) from the Guardian Heroes port (gh-recomp a69be33): `patches/sdk-edits-android.py` =
+  the same script but for the app name, run after `switch/sdk-edits.py`. Three rounds of both scripts on a fresh SDK copy:
+  no change after round 1, `threading_switch.cpp` untouched. SDL's activity loads `libmain.so`; the renderer is the SDK's
+  Vulkan one. API 30+, package `org.cvhdrecomp.castlevaniahd`, all files under `/sdcard/CastlevaniaHD/`.
+- **A copy of the SDK needs its `.git` files** (the submodule check and the version stamp of the SDK's CMake).
+- **The 116 guest DLL modules are static** (`REXGLUE_STATIC_MODULES`, as on the Switch): `ld.lld -r` and `llvm-objcopy` of the
+  NDK take the same commands. Checked in `libmain.so`: 116 `ReXModule_Register_*`, one global `xstart`, every
+  memcpy/memmove/memset hook of the main module and of the six character DLLs is the only definition and jumps to
+  `memmove`/`memset`, 283 `dmb` in guest functions = 283 guest `sync`/`lwsync`/`eieio`.
+- **`-Bsymbolic-functions`, not `-Bsymbolic`**: no PLT stub for a recompiled function (410 jump slots, none is `sub_*`), and
+  the inline statics of the SDK headers stay one copy with `librexruntime.so`.
+- **Packages**: the same installer (`install/` next to `game/`). stdout is lost on Android, so its lines go to
+  `logs/install.log`, which the launcher shows. Start is off until the game files are there and the title update is
+  installed or waits in `install/` (type and title ID from the package header). Linux test of the installer source with
+  that branch on: TU + Simon + Ch09 + a junk file: `update/` and `default.xexp` as in the November install, junk left.
+- **Second screen** (`SecondScreen.java`, `second_screen.cpp`): an Android `Presentation`, because SDL has one window on
+  Android. BACK/START/LB/RB/R3, SUBWEAPON EXP, achievements from the runtime's list. **No HP, map or items**: no address of
+  them is verified (only the experience table is). The window never takes the focus (SDL pauses the game when it loses it).
+- **Open, needs a device**: everything at run time; whether the Thor's bottom screen accepts a `Presentation` (Android
+  refuses one on a display without `FLAG_PRESENTATION`; the app then shows a message with the reason); gamepad focus after a
+  touch on the panel; speed. `libmain.so`, `librexruntime.so` and `librexgpu-xenos.so` have 4 KB segments: a system with
+  16 KB pages cannot load them.

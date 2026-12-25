@@ -48,6 +48,17 @@ Logs: `sdmc:/switch/cvhd/cvhd_log.txt` and `cvhd_rex_log.txt`.
 
 The PC builds were only checked up to the title screen. They do not have the Switch settings menu.
 
+**Android 11 or newer, arm64, Vulkan 1.1** (build it yourself, see Build; **not run on a device yet**):
+1. Install the APK and start it. Press "Allow all files access": the game folder is `/sdcard/CastlevaniaHD/`.
+2. Copy `default.xex` and `data/` into `/sdcard/CastlevaniaHD/game/`.
+3. Copy the title update package (`TU_...`) and your DLC packages, as they are, into `/sdcard/CastlevaniaHD/install/`.
+4. Go back to the app. It lists what it found and what is missing. Press "Start". The first start unpacks the packages:
+   the screen stays black until this ends. The start screen shows the result the next time you open it
+   (`/sdcard/CastlevaniaHD/logs/install.log`).
+
+Saves and installed DLC are in `/sdcard/CastlevaniaHD/user/cvhd/`, logs in `/sdcard/CastlevaniaHD/logs/`. Both stay when you
+uninstall the app.
+
 ## DLC and the title update
 
 All 12 DLC packages work in builds after 0.300: the six characters (**Simon, Richter, Maria, Julius, Yoko, Getsu
@@ -117,11 +128,20 @@ same setting is `subweapon_exp` in `cvhd.toml` (or `--subweapon_exp=5`).
 On PC a gamepad works as on the Xbox. At the first start the keyboard also plays as pad 1 (the SDK's keyboard
 bindings: Enter = START, Space = A, Backspace = B, WASD = left stick); `cvhd.toml` next to the exe keeps the settings.
 
+On Android the game takes a gamepad or the on-screen pad, which hides while a gamepad is connected (a touch shows it).
+The phone's own Back, pressed twice, quits. **Second screen** (for example the bottom screen of the AYN Thor): the start
+screen then has a checkbox for a panel on it, on by default. The panel has the buttons BACK, START, LB, RB and R3, the
+SUBWEAPON EXP setting (X1 / X2 / X5 / X10) and the achievements with your progress. It does not show the map, the items or
+the health. Without a second display there is no panel and no checkbox. With a TV or a cast display the panel would take that
+screen: clear the checkbox to mirror the game there.
+
 ## Build
 
 Switch: `switch/build.sh` in WSL (devkitA64 and libnx; the SDK patches are in `switch/sdk-edits.py`). Linux:
 `cmake --preset linux-amd64-release` (clang 18+). Windows: clang with the MSVC target and the VS 2022 Build Tools
-(the method of the Guardian Heroes port). You must supply the game files yourself: the recompiled code is generated
+(the method of the Guardian Heroes port). Android: `android/build.sh` in WSL or Linux (NDK r27c, build-tools 34.0.0,
+platform android-34, JDK 17, no Gradle; it takes the generated code and the `rexglue` CLI of the Linux build; the SDK side
+is `patches/sdk-edits-android.py`). You must supply the game files yourself: the recompiled code is generated
 from your `default.xex` and is never stored in this repository. Details: [CLAUDE.md](CLAUDE.md) (dated findings) and
 [docs/PORTING-EXPERIENCE.md](docs/PORTING-EXPERIENCE.md) (the whole porting method, in English).
 
@@ -148,3 +168,4 @@ from your `default.xex` and is never stored in this repository. Details: [CLAUDE
 
 Готові збірки для Switch, Windows і Linux: [Releases](https://github.com/rashevskyv/cvhd-recomp/releases). Вони містять
 перекомпільований код гри, але без даних гри. Меню налаштувань порту на Switch: L3 + R3. Встановлення: розділ Install вище.
+Android (11+, arm64) можна зібрати самостійно: `android/build.sh`. На пристрої збірку ще не перевіряли.

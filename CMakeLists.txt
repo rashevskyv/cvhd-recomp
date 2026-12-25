@@ -50,6 +50,16 @@ if(NINTENDO_SWITCH)
     set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION "${REXGLUE_HOST_CLI}")
 endif()
 
+if(ANDROID)
+    # Android arm64 (android/build.sh; the SDK side is patches/sdk-edits-android.py). bionic has no
+    # ucontext: the Switch port's fiber is plain AArch64 and is used as it is.
+    set(REXGLUE_ANDROID_CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/switch/host/fiber_nx.cpp")
+    # As on the Switch: the CLI is the host-built one (the codegen itself runs in the Linux build).
+    set(REXGLUE_HOST_CLI "${REXSDK_DIR}/out/linux-amd64/Release/rexglue" CACHE FILEPATH "Host rexglue CLI")
+    add_executable(rex::rexglue IMPORTED GLOBAL)
+    set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION "${REXGLUE_HOST_CLI}")
+endif()
+
 # GPU backends from this tree, compiled into the SDK's GPU plugin (switch/sdk-edits.py adds the hook):
 # the trace backend (--gpu_backend=trace: the command processor runs, every draw's state is logged,
 # nothing is drawn) on every platform; the deko3d renderer on the Switch (docs/native-renderer-plan.md).
@@ -74,9 +84,10 @@ endif()
 
 # The character DLLs (manifest [[modules]]) are shared libraries loaded with dlopen, or on the Switch (no
 # dlopen) static libraries linked into the executable: switch/sdk-edits.py "Guest DLL modules".
-# CVHD_STATIC_MODULES=ON tests the static path on Linux.
-option(CVHD_STATIC_MODULES "Link the character DLL modules into the executable (always on the Switch)" OFF)
-if(NINTENDO_SWITCH OR CVHD_STATIC_MODULES)
+# CVHD_STATIC_MODULES=ON tests the static path on Linux. Android takes the static path too: one libmain.so instead
+# of 116 libraries, and the memcpy/memset hooks of src/guest_hooks.cpp reach the modules.
+option(CVHD_STATIC_MODULES "Link the character DLL modules into the executable (always on the Switch and Android)" OFF)
+if(NINTENDO_SWITCH OR ANDROID OR CVHD_STATIC_MODULES)
     set(REXGLUE_STATIC_MODULES ON)
     # tools/module_keep_symbols.py reads the hook file: a module is joined again when the hooks change.
     set(REXGLUE_MODULE_KEEP_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/guest_hooks.cpp")
@@ -101,6 +112,13 @@ set(CVHD_SOURCES
 
 if(WIN32)
     add_executable(cvhd WIN32 ${CVHD_SOURCES})
+elseif(ANDROID)
+    # libmain.so, loaded by SDL's activity (android/java).
+    add_library(cvhd SHARED ${CVHD_SOURCES} android/touch_input_driver.cpp android/second_screen.cpp)
+    set_target_properties(cvhd PROPERTIES OUTPUT_NAME main)
+    # Calls between the recompiled functions stay inside the library: no PLT stub per call. Functions only: the
+    # inline statics of the SDK headers must stay one copy with librexruntime.so.
+    target_link_options(cvhd PRIVATE -Wl,-Bsymbolic-functions)
 else()
     add_executable(cvhd ${CVHD_SOURCES})
 endif()

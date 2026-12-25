@@ -21,6 +21,14 @@ REXCVAR_DECLARE(std::string, gpu_plugin);
 REXCVAR_DECLARE(bool, mnk_mode);
 #endif
 
+#if defined(__ANDROID__)
+#include <rex/input/input_driver.h>
+#include <rex/input/input_system.h>
+std::unique_ptr<rex::input::InputDriver> CreateTouchInputDriver();  // android/touch_input_driver.cpp
+void CvhdSecondScreenStart(rex::system::AchievementManager& achievements,
+                           const std::filesystem::path& config);  // android/second_screen.cpp
+#endif
+
 class CvhdApp : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
@@ -32,7 +40,19 @@ class CvhdApp : public rex::ReXApp {
   }
 
   // achievements/names.toml beside the runtime's unlock file (PortZone).
-  void OnPostLaunchModule(rex::system::XThread*) override { achievement_names::Write(); }
+  void OnPostLaunchModule(rex::system::XThread*) override {
+    achievement_names::Write();
+#if defined(__ANDROID__)
+    CvhdSecondScreenStart(achievements(), config_file_);
+#endif
+  }
+
+#if defined(__ANDROID__)
+  void OnPostSetup() override {
+    if (auto* input = static_cast<rex::input::InputSystem*>(runtime()->input_system()))
+      input->AddDriver(CreateTouchInputDriver());
+  }
+#endif
 
   // Override virtual hooks for customization:
   // void OnPostInitLogging() override {}
@@ -56,8 +76,12 @@ class CvhdApp : public rex::ReXApp {
     // The full game, not the XBLA trial; a config file or --license_mask still wins.
     if (REXCVAR_GET(license_mask) == 0) REXCVAR_SET(license_mask, 0xFFFFFFFFu);
     if (REXCVAR_GET(gpu_plugin).empty()) REXCVAR_SET(gpu_plugin, "xenos");
+#if defined(__ANDROID__)
+    config_file_ = paths.config_path;  // no keyboard pad: the touch pad is pad 1
+#else
     // First start (no cvhd.toml yet): the keyboard plays as pad 1.
     if (!std::filesystem::exists(paths.config_path)) REXCVAR_SET(mnk_mode, true);
+#endif
     const std::filesystem::path update = paths.update_data_root.empty() ? dir / "update" : paths.update_data_root;
 #else
     const std::filesystem::path update = paths.update_data_root;  // sdmc:/switch/cvhd/update (default args)
@@ -73,4 +97,9 @@ class CvhdApp : public rex::ReXApp {
       paths.update_data_root = update;
 #endif
   }
+
+#if defined(__ANDROID__)
+ private:
+  std::filesystem::path config_file_;
+#endif
 };

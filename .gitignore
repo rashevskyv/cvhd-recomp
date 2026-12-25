@@ -13,3 +13,6 @@ game_tu/
 out/
 generated/default/
 generated/dll_*/
+*.apk
+*.idsig
+*.keystore

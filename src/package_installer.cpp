@@ -93,10 +93,17 @@ void CvhdInstallDroppedPackages(const fs::path& install_dir, const fs::path& gam
   std::vector<fs::path> packages;
   for (const auto& e : fs::directory_iterator(install_dir, ec))
     if (e.is_regular_file(ec)) packages.push_back(e.path());
+  if (packages.empty()) return;
+  FILE* log = stdout;
+#ifdef __ANDROID__
+  // stdout goes nowhere there: the launcher shows this file (android/java CvhdLauncher).
+  fs::create_directories(install_dir.parent_path() / "logs", ec);
+  if (FILE* f = std::fopen((install_dir.parent_path() / "logs" / "install.log").string().c_str(), "w")) log = f;
+#endif
   for (const fs::path& pkg : packages) {
     auto device = std::make_unique<rex::filesystem::StfsContainerDevice>("", pkg);
     if (!device->Initialize()) {
-      std::printf("[install] %s: not an STFS package, left in place\n", pkg.filename().string().c_str());
+      std::fprintf(log, "[install] %s: not an STFS package, left in place\n", pkg.filename().string().c_str());
       continue;
     }
     const auto& meta = device->header().metadata;
@@ -104,8 +111,8 @@ void CvhdInstallDroppedPackages(const fs::path& install_dir, const fs::path& gam
     const uint32_t title = meta.execution_info.title_id;
     auto* root = device->ResolvePath("");
     if (!root || title != 0x58410A7A || (type != 0x2 && type != 0xB0000)) {
-      std::printf("[install] %s: title %08X type %X is not Castlevania HD DLC or title update, left in place\n",
-                  pkg.filename().string().c_str(), title, type);
+      std::fprintf(log, "[install] %s: title %08X type %X is not Castlevania HD DLC or title update, left in place\n",
+                   pkg.filename().string().c_str(), title, type);
       continue;
     }
     bool ok = true;
@@ -149,15 +156,17 @@ void CvhdInstallDroppedPackages(const fs::path& install_dir, const fs::path& gam
     }
     device.reset();  // closes the package file: Windows cannot move an open file to done/
     if (!ok) {
-      std::printf("[install] %s: %s FAILED (read or write error, or the disk is full), package left in place\n",
-                  pkg.filename().string().c_str(), what.c_str());
+      std::fprintf(log, "[install] %s: %s FAILED (read or write error, or the disk is full), package left in place\n",
+                   pkg.filename().string().c_str(), what.c_str());
       continue;
     }
     fs::create_directories(install_dir / "done", ec);
     fs::remove(install_dir / "done" / pkg.filename(), ec);  // Horizon's rename does not replace a file
     fs::rename(pkg, install_dir / "done" / pkg.filename(), ec);
-    std::printf("[install] %s: %s, %zu files%s\n", pkg.filename().string().c_str(), what.c_str(), count,
-                ec ? " (could not move it to done/)" : ", package moved to done/");
+    std::fprintf(log, "[install] %s: %s, %zu files%s\n", pkg.filename().string().c_str(), what.c_str(), count,
+                 ec ? " (could not move it to done/)" : ", package moved to done/");
+    std::fflush(log);
   }
-  std::fflush(stdout);
+  std::fflush(log);
+  if (log != stdout) std::fclose(log);
 }
