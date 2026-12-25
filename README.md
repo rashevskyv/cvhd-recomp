@@ -48,8 +48,8 @@ Logs: `sdmc:/switch/cvhd/cvhd_log.txt` and `cvhd_rex_log.txt`.
 
 The PC builds were only checked up to the title screen. They do not have the Switch settings menu.
 
-**Android 11 or newer, arm64, Vulkan 1.1** (build it yourself, see Build; **not run on a device yet**):
-1. Install the APK and start it. Press "Allow all files access": the game folder is `/sdcard/CastlevaniaHD/`.
+**Android 11 or newer, arm64, Vulkan 1.1** (**experimental: not run on a device yet**):
+1. Install the APK (from Releases since 0.324, signed with a debug key, or build it yourself) and start it. Press "Allow all files access": the game folder is `/sdcard/CastlevaniaHD/`.
 2. Copy `default.xex` and `data/` into `/sdcard/CastlevaniaHD/game/`.
 3. Copy the title update package (`TU_...`) and your DLC packages, as they are, into `/sdcard/CastlevaniaHD/install/`.
 4. Go back to the app. It lists what it found and what is missing. Press "Start". The first start unpacks the packages:
@@ -172,4 +172,4 @@ from your `default.xex` and is never stored in this repository. Details: [CLAUDE
 
 Готові збірки для Switch, Windows і Linux: [Releases](https://github.com/rashevskyv/cvhd-recomp/releases). Вони містять
 перекомпільований код гри, але без даних гри. Меню налаштувань порту на Switch: L3 + R3. Встановлення: розділ Install вище.
-Android (11+, arm64) можна зібрати самостійно: `android/build.sh`. На пристрої збірку ще не перевіряли.
+Android (11+, arm64): експериментальний APK у Releases (з 0.324) або `android/build.sh`. На пристрої його ще не перевіряли.

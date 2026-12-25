@@ -2298,3 +2298,16 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   or `vertexPipelineStoresAndAtomics` (`vulkan_device.cpp`): the app closes, the log has "doesn't support".
 - **Review of the first APK** (static, no device): SDL's surface takes every key, so the phone's Back never reached
   `onBackPressed()`. `CvhdActivity.dispatchKeyEvent` now sends it there.
+
+### 2026-12-25: public release 0.324.d06639a (Switch, Windows, Linux, Android)
+
+- https://github.com/rashevskyv/cvhd-recomp/releases/tag/v0.324.d06639a (Latest). All four built at d06639a; asset
+  digests on GitHub = SHA256SUMS. Switch NRO 151,181,509 bytes, SHA-1 9daca243b5174fca89782f442dc8e13d260b7ed1, 59
+  shaders. Archives in `/root/cvhd/release/0.324.d06639a`.
+- **No game icon in the NRO since this release**: it is the game's own art. The NRO has the default libnx icon
+  (`/root/cvhd/stage_final.sh` puts the game icon in: do not use it for a release).
+- `package-release.sh` does not take the APK: copy it into the release folder and run `sha256sum cvhd-* > SHA256SUMS`.
+- `uam` output is not deterministic (a few stall-count bits of `present.vert` and `F839F5C6ABF9A216.vert` differ from
+  run to run): do not compare DKSH files byte for byte.
+- Checked: the packaged Linux build starts and shows the Konami logo (lavapipe, 150 s). Switch, Windows and Android
+  were built only. Nothing was run on a console or a phone.
