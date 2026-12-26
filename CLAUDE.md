@@ -5,7 +5,7 @@ Switch (libnx NRO) by static recompilation. PC is NOT a goal: the game has an of
 Unity PC version on Steam, so a PC recompilation adds nothing. Linux x86-64 is used
 only as the debug/profiling host.
 
-This repo is `rashevskyv/cvhd-recomp` (private). Write every finding into "Findings"
+This repo is `rashevskyv/cvhd-recomp` (public). Write every finding into "Findings"
 below: symptom, cause, file, fix, how found, date.
 
 ## The one rule that overrides convenience: performance first
@@ -2247,7 +2247,7 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
   "Target", gold HUD, no missing shader. Chapter 5 after the fix: the whole map (near, middle and far view) draws, no
   missing shader, the imps' pair is loaded; no imp was identified by eye there. Not tested: chapter 4, the DKSH versions
   on a console.
-- White squares at the treasure chests in the far view of chapter 3 (reporter's screenshot): the game's own blink, see
+- White squares at the treasure chests in the far view of chapter 3 (reporter's screenshot): probably the game's own blink, open, see
   Findings 2026-12-25 (issue #3, rest).
 - **#2 DLC not loading: not a regression.** 0.316 loads DLC (62-63 modules in another user's log). The DLC is in
   `sdmc:/switch/cvhd/user/`, next to the saves, and installed packages move to `install/done/` and are not installed
@@ -2328,9 +2328,10 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 - **Change detection watched too few pages** (`SourceOf`): `memory.base_size` leaves out the tile alignment (4 KB for a tiled
   128x8 RGBA8 texture whose texels lie in four pages). A write to the other pages did not upload the texture again. Now the
   extent from `texture_util::GetGuestTextureLayout`. `tests/untile_test.cpp` checks that the untiling reads no byte behind it.
-- **White squares at the chests** (far view of chapter 3): reproduced on the host with every frame recorded, and it is
-  **the game's own blink**, not a renderer fault: in 4 of each 21 frames the game selects palette bank 6 (all white) for the
-  chests, and their textures have no transparent texel. A screenshot can catch such a frame.
+- **White squares at the chests** (far view of chapter 3): reproduced on the host with every frame recorded: in 4 of each 21
+  frames the draw selects palette bank 6 (all white) for the chests, and their textures have no transparent texel. So it is
+  **probably the game's own blink**, not a renderer fault. Not proven: there is no picture of the original or of the SDK's
+  Vulkan renderer to compare with. Open.
 - **The other defects of the issue are the four missing shaders of 0.316** (platforms, red background, imps) and the 16-bit
   red/blue swap, all in 0.324. Host pictures of chapter 3 with the 0.316 set and with the 0.324 set; the imps found with a
   marker shader (PS 710F440F69C3087A in magenta) at five places in chapter 3 and five in chapter 5, and the normal

@@ -99,8 +99,8 @@ void end_threads() {
     if (wait_for_threads(1000, false) != 0) {
         g_ending = true;
         wait_for_threads(500, true);
-        svcSleepThread(20'000'000);  // a thread that has left the table is on its last instructions
     }
+    svcSleepThread(20'000'000);  // a thread that has left the table is on its last instructions
     static char names[1024];
     const unsigned left = rex_nx2_live_threads(names, sizeof(names));
     std::printf("[nx] exit: %u threads left%s%s\n", left, left ? ", paused:" : "", names);
