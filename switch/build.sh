@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds the Switch NRO in WSL. Paths follow CLAUDE.md "Build layout on this PC":
+# Builds the Switch NRO on the BC-250 board: run `bcb switch/build.sh` in the checkout, the results come back to
+# out/build/switch. The inputs are in ~/ports/cvhd-recomp there. Without these variables, the old layout in WSL:
 #   sources /root/cvhd/src (rsync'd from the git checkout), SDK /root/cvhd/rexglue-sdk (stuntdouble's
 #   patches/sdk + switch/sdk-edits.py applied), codegen output generated/default from the Linux step,
 #   NVK /root/cbfd/nvk-sdk-real/lib/libvulkan.a, devkitPro /opt/devkitpro.
@@ -17,6 +18,8 @@ export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 export PATH=$DEVKITPRO/tools/bin:$DEVKITPRO/devkitA64/bin:$PATH
 BUILD=$SRC/out/build/switch
 
+mkdir -p "$SRC"
+rsync -a --delete --exclude /out --exclude /game --exclude /game_tu --exclude /generated --exclude /graphify-out --exclude /.git "$GIT_DIR/" "$SRC/"
 [ -f "$NVK_SDK/lib/libvulkan.a" ] || { echo "no NVK: $NVK_SDK/lib/libvulkan.a (cbfd-switch switch/build-nvk.sh)"; exit 1; }
 [ -f "$SRC/generated/default/sources.cmake" ] || { echo "no codegen output: run the Linux build first"; exit 1; }
 
