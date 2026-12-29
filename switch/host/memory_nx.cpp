@@ -303,9 +303,14 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
     arena.size = length;
     std::printf("[nx_memory] arena: %zu MB at %p\n", kArenaSpan >> 20, at);
 #else
+    // virtmemFindAslr's second argument is a guard size, not an alignment: an arena off a 2 MB boundary makes the
+    // kernel map all guest memory in 4 KB pages (TMNT 41e614c: a load from another page 43 ns, 13 ns aligned).
+    // Take 2 MB more and round the start up.
+    constexpr uintptr_t kLargePage = 0x200000;
     virtmemLock();
-    void* at = virtmemFindAslr(length, 0x10000);
+    void* at = virtmemFindAslr(length + kLargePage, 0x10000);
     if (at) {
+        at = reinterpret_cast<void*>((reinterpret_cast<uintptr_t>(at) + kLargePage - 1) & ~(kLargePage - 1));
         arena.reservation = virtmemAddReservation(at, length);
     }
     virtmemUnlock();
