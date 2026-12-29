@@ -566,7 +566,8 @@ class Translator:
             elif self.stage == 'frag' and i in self.reads_before_write:
                 # The generated pixel position (vPos): no vertex shader exports it. Its sign bits hold the facing and the
                 # primitive type, so the compiler reads |r.xy|: an input read only that way is the position.
-                out.append(ind + 'vec4 r%d = vec4(floor(gl_FragCoord.xy), 0.0, 0.0);' % i)
+                # alpha.w: guest pixels per host pixel (1.5 when the port renders the 1080p targets at 720p).
+                out.append(ind + 'vec4 r%d = vec4(floor(gl_FragCoord.xy * alpha.w), 0.0, 0.0);' % i)
             else:
                 out.append(ind + 'vec4 r%d = vec4(0.0);' % i)
         for e in sorted(self.exports):
