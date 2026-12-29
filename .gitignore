@@ -10,6 +10,7 @@ build*/
 __pycache__/
 .claude/worktrees/
 game_tu/
+shaders_trace/
 out/
 generated/default/
 generated/dll_*/

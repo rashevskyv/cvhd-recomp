@@ -84,8 +84,11 @@ muted in its config). Eden cannot run NVK (Vulkan submissions never complete), s
 selects the plugin's null backend (`--gpu_backend=null`, Findings "Null GPU backend"): the command
 processor consumes the guest's commands and fires vblanks, nothing is drawn, no presenter; everything else is real: the memory arena and its folded views, the XEX load,
 the kernel, threads on cores 0-2, fibers, the libnx pad, file I/O from `sdmc:`, the guest's main thread.
-Procedure (`switch/build.sh` writes the NRO; stage it with the game data under Eden's `sdmc/switch/cvhd/`):
-1. `powershell -File switch/eden-run.ps1 -Minutes 3`: stages the NRO from WSL, starts
+**Switch build** (since 2026-12-29): `bcb switch/build.sh` in this folder. It builds on the board `bc250-2`, not in WSL, and
+brings `out/build/switch/` back here. `/root/cvhd/src/out/build/switch` and `/root/cvhd/shaders_trace` in WSL are links to
+`out/build/switch` and `shaders_trace` here, so the scripts work as before. Rules and inputs: `~/.claude/skills/build-queue/SKILL.md`.
+Procedure (the build writes the NRO; stage it with the game data under Eden's `sdmc/switch/cvhd/`):
+1. `powershell -File switch/eden-run.ps1 -Minutes 3`: stages the NRO, starts
    `eden.exe -g <nro>`, prints the swap count every 10 s, closes with `CloseMainWindow()` (force only
    after 15 s), backs the logs up, prints PASS or FAIL.
 2. Pass = the log reaches the guest's frames (`[nx] gpu: swap #N` from the null backend, N growing) and
@@ -2356,7 +2359,7 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 
 ### 2026-12-25: first Switch 2 build (kaiHEN homebrew, Vulkan); checked statically, NEVER run on a console
 
-- **Build**: `dkp build bash /root/cvhd/src/switch2/build.sh`. It uses devkitA64, libounce (`Switch2.cmake`), OunceVK, the
+- **Build**: `DKP_LOCAL=1 dkp build bash /root/cvhd/src/switch2/build.sh` in WSL (not moved to the boards). It uses devkitA64, libounce (`Switch2.cmake`), OunceVK, the
   Switch 1 host layer (`switch/`, `__SWITCH2__` guards) and the SDK's own Vulkan renderer. No deko3d backend, no
   `shaders/`. A nearly clean build took 95 minutes at -j6; `out/build/switch2` is then 38 GB
   (33 GB of it are the .gch files). It was deleted after the build, only `cvhd.elf` is kept there (`addr2line` for a crash
