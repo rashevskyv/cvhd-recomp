@@ -965,10 +965,17 @@ extern "C" void rex_nx_thread_name(void* pthread, const char* name) {
     if (handle != INVALID_HANDLE) place_thread(handle, name);
 }
 
+extern "C" void __gcov_dump(void) __attribute__((weak));  // libgcov, in a CVHD_PGO=gen build only
+
 extern "C" void userAppExit(void) {
     static bool done = false;  // rex_nx_quick_exit runs it before libnx's exit does
     if (done) return;
     done = true;
+    if (__gcov_dump) {  // CVHD_PGO=gen (CMakeLists.txt): the branch counts of this run
+        std::printf("[nx] pgo: writing sdmc:/switch/cvhd/gcda\n");
+        std::fflush(stdout);
+        __gcov_dump();
+    }
     if (sampler_running) {
         sampler_running = false;
         threadWaitForExit(&sampler_thread);

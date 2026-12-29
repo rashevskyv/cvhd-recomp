@@ -123,6 +123,17 @@ else()
 endif()
 
 rexglue_setup_target(cvhd GPU_PLUGINS xenos)
+# CVHD_PGO=gen | use (switch/build.sh), the recompiled game code only: gen counts every branch and the exit writes
+# sdmc:/switch/cvhd/gcda/*.gcda (userAppExit); use lays the code out by those counts. Build both in one folder:
+# a .gcda is named after its object's full path. A gen build is for measuring, never for a release.
+set(CVHD_PGO "" CACHE STRING "Profile-guided optimisation of the game code: gen, use or nothing")
+set(CVHD_PGO_DIR "" CACHE PATH "CVHD_PGO=use: the folder with the .gcda files")
+if(CVHD_PGO STREQUAL "gen")
+    target_compile_options(cvhd_recomp PRIVATE -fprofile-generate=sdmc:/switch/cvhd/gcda -fno-profile-values -fprofile-update=single)
+    target_link_options(cvhd PRIVATE -fprofile-generate -Wl,-u,__gcov_dump)
+elseif(CVHD_PGO STREQUAL "use")
+    target_compile_options(cvhd_recomp PRIVATE -fprofile-use=${CVHD_PGO_DIR} -fprofile-correction -fprofile-partial-training -fno-profile-values -Wno-missing-profile)
+endif()
 if(REXGLUE_STATIC_MODULES)
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/module_registry.cpp" APPEND PROPERTY
                  COMPILE_DEFINITIONS REX_STATIC_MODULES=1)
