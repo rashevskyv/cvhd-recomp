@@ -487,10 +487,13 @@ class Deko3dCommandProcessor : public CommandProcessor {
         if (trace_min_swap_ == 0 && trace_second_) { trace_after_full_ = trace_second_; trace_second_ = 0; }
       }
     }
+#ifdef __SWITCH__
+    romfsInit();  // the NRO's own shaders (romfs:/shaders/); without it LoadDksh still reads the SD folder
+#endif
     present_vs_ = LoadDksh(shader_dir_ + "present.vert.dksh", present_vs_shader_);
     present_fs_ = LoadDksh(shader_dir_ + "present.frag.dksh", present_fs_shader_);
-    Log("deko3d backend up: shaders from %s (%s present shaders), %u MB images, %u MB data per frame",
-        shader_dir_.c_str(), present_vs_ && present_fs_ ? "with" : "WITHOUT", kImagePoolBytes >> 20, kFrameDataBytes >> 20);
+    Log("deko3d backend up: shaders in the NRO, extra ones from %s (%s present shaders, %u from the NRO), %u MB images, %u MB data per frame",
+        shader_dir_.c_str(), present_vs_ && present_fs_ ? "with" : "WITHOUT", from_nro_, kImagePoolBytes >> 20, kFrameDataBytes >> 20);
     BeginFrame();
     return true;
   }
@@ -1964,6 +1967,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
   // through std::filesystem::absolute, which turns sdmc:/x into /sdmc:/x on newlib (finding 0.41).
   void DumpMissing(const DkShaderObj& shader) {
     std::string dir = shader_dir_ + "missing/";
+    mkdir(shader_dir_.substr(0, shader_dir_.size() - 1).c_str(), 0777);  // a release has no shaders/ folder
     mkdir(dir.c_str(), 0777);
     const char* ext = shader.type() == xenos::ShaderType::kVertex ? "vert" : "frag";
     char name[512];
@@ -1996,8 +2000,15 @@ class Deko3dCommandProcessor : public CommandProcessor {
     dkShaderInitializeGlsl(&out, stage, text.c_str());
     return true;
 #else
-    FILE* fp = std::fopen(path.c_str(), "rb");
-    if (!fp) return false;
+    // The NRO's shader wins: a shaders/ folder left on the SD card by an older release must not shadow it.
+    FILE* fp = std::fopen(("romfs:/shaders/" + path.substr(path.rfind('/') + 1)).c_str(), "rb");
+    if (fp) {
+      from_nro_++;
+    } else {
+      fp = std::fopen(path.c_str(), "rb");
+      if (!fp) return false;
+      LogOnce("sdshader", "a shader that is not in the NRO came from the SD card: %s", path.c_str());
+    }
     struct { uint32_t magic, header_sz, control_sz, code_sz, programs_off, num_programs; } hdr;
     if (std::fread(&hdr, sizeof(hdr), 1, fp) != 1 || hdr.control_sz < sizeof(hdr) || hdr.control_sz > (1u << 20) || hdr.code_sz > (4u << 20)) {
       std::fclose(fp);
@@ -2113,6 +2124,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
   std::string debug_dir_;
   std::vector<std::string> trace_lines_;
   std::string shader_dir_;
+  uint32_t from_nro_ = 0;
   std::vector<uint32_t> page_serial_ = std::vector<uint32_t>(0x20000);  // per 4 KB physical page: the draw serial of its last write
   std::vector<uint8_t> page_seen_ = std::vector<uint8_t>(0x20000);  // in frame_pages_ already
   std::vector<uint32_t> frame_pages_, last_frame_pages_;            // pages seen dirty in this / the previous frame

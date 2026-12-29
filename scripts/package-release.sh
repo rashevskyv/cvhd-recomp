@@ -17,7 +17,7 @@ docs() { cp "$GIT_DIR/README.md" "$1/README.md"; echo "$V" > "$1/VERSION"; }
 
 # Switch: unzip to the SD root.
 S=pkg/switch/switch/cvhd; mkdir -p $S/game
-cp "$STAGE/cvhd.nro" "$STAGE/deko3d" $S/; cp -r "$STAGE/shaders" $S/
+cp "$STAGE/cvhd.nro" "$STAGE/deko3d" $S/  # the shaders are inside the NRO
 echo "Put default.xex and data/ from your own copy of the game here, and from its title update default.xexp and data/player_dll/*.dllp (README: DLC and the title update)." > $S/game/PUT_GAME_FILES_HERE.txt
 docs pkg/switch
 (cd pkg/switch && zip -qr "../../cvhd-$V-switch.zip" .)

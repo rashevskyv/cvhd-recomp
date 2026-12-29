@@ -53,26 +53,31 @@ sha1sum "$BUILD"/cvhd.nro 2>/dev/null || true
 # What hbmenu will show; the NACP version must be this build's (nx_create_nro ignored it until 0.55).
 python3 "$SRC/tools/nro_nacp.py" "$BUILD/cvhd.nro" "$VERSION"
 
-# --- Native renderer staging (docs/native-renderer-plan.md M3): the present shaders and the game's
-# shaders as DKSH next to the NRO in $BUILD/stage/ (switch/eden-deko3d.ps1 copies it to Eden's SD,
-# deploy.sh to the console). The game's shaders come from the trace backend's --dump_shaders
+# --- Native renderer (docs/native-renderer-plan.md M3): the present shaders and the game's shaders as
+# DKSH go INTO the NRO (romfs:/shaders/); there is no shaders/ folder for the SD card. $BUILD/stage/ has
+# the NRO and the deko3d marker. The game's shaders come from the trace backend's --dump_shaders
 # directory ($CVHD_SHADER_DUMPS, default /root/cvhd/shaders_trace) through tools/xenos2glsl.py + uam.
 # The backend skips a draw whose shader is not there, and a trace only has the shaders of the scenes it saw:
 # tools/shader_arc.py adds every pixel shader of the game's data/arc/shader.arc to the same directory (issue #3).
 STAGE=$BUILD/stage
-rm -rf "$STAGE"
-mkdir -p "$STAGE/shaders"
+ROMFS=$BUILD/romfs
+rm -rf "$STAGE" "$ROMFS"
+mkdir -p "$STAGE" "$ROMFS/shaders"
 for s in vert frag; do
-    uam -s $s -o "$STAGE/shaders/present.$s.dksh" "$SRC/src/gpu/shaders/present.$s"
+    uam -s $s -o "$ROMFS/shaders/present.$s.dksh" "$SRC/src/gpu/shaders/present.$s"
 done
 SHADER_DUMPS=${CVHD_SHADER_DUMPS:-$ROOT/shaders_trace}
-if [ -d "$SHADER_DUMPS" ]; then
-    python3 "$SRC/tools/xenos2glsl.py" --all "$SHADER_DUMPS" --out-dir "$BUILD/glsl" --check | tail -1
-    for f in "$BUILD"/glsl/*.glsl.dksh; do
-        b=$(basename "$f" .glsl.dksh)
-        cp "$f" "$STAGE/shaders/$b.dksh"
-    done
-fi
+[ -d "$SHADER_DUMPS" ] || { echo "no shader dumps: $SHADER_DUMPS" >&2; exit 1; }
+python3 "$SRC/tools/xenos2glsl.py" --all "$SHADER_DUMPS" --out-dir "$BUILD/glsl" --check | tail -1
+for f in "$BUILD"/glsl/*.glsl.dksh; do
+    b=$(basename "$f" .glsl.dksh)
+    cp "$f" "$ROMFS/shaders/$b.dksh"
+done
+# Pack the NRO again, now with the shaders (and the icon) in it.
+ICON=${CVHD_ICON:-$ROOT/icon/cvhd_icon_256.jpg}
+[ -f "$ICON" ] || { echo "no icon: $ICON" >&2; exit 1; }
+elf2nro "$BUILD/cvhd.elf" "$BUILD/cvhd.nro" --nacp="$BUILD/cvhd.nacp" --icon="$ICON" --romfsdir="$ROMFS"
+python3 "$SRC/tools/nro_nacp.py" "$BUILD/cvhd.nro" "$VERSION"
 cp "$BUILD/cvhd.nro" "$STAGE/cvhd.nro"
 touch "$STAGE/deko3d"
-echo "stage: $STAGE ($(ls "$STAGE/shaders" | wc -l) shaders)"
+echo "stage: $STAGE ($(ls "$ROMFS/shaders" | wc -l) shaders in the NRO, sha1 $(sha1sum "$BUILD/cvhd.nro" | cut -c1-40))"

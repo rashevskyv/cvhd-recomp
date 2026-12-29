@@ -1,5 +1,5 @@
 # Runs the native-renderer build in the own Eden copy (E:\Switch\Eden-cvhd, never the user's E:\Switch\Eden) with screenshots (the picture gate, CLAUDE.md "Eden before
-# the console"): stages out/build/switch/stage/ (NRO, shaders, the deko3d marker) into Eden's SD,
+# the console"): stages out/build/switch/stage/ (NRO with its shaders, the deko3d marker) into Eden's SD,
 # runs eden-shot.ps1 (screenshots, key presses), backs the logs up, prints the backend's lines and
 # copies the ucode of shaders the backend had no DKSH for into the shader dump directory, so the
 # next switch/build.sh stages them (the shader loop).
@@ -13,7 +13,7 @@ $dir = 'E:\Switch\Eden-cvhd\user\sdmc\switch\cvhd'
 $stage = $Stage  # -Stage /root/cvhd/stage_<version> runs an older staged build
 $sd = '/mnt/e/Switch/Eden-cvhd/user/sdmc/switch/cvhd'
 $dumps = '/root/cvhd/shaders_trace'
-$version = wsl -u root -e bash -lc "set -e; rm -rf $sd/shaders; cp -r $stage/shaders $sd/shaders; cp $stage/cvhd.nro $sd/cvhd.nro; touch $sd/deko3d; mkdir -p $sd/shaders/missing; basename $stage | grep -o '0[.][0-9]*[.][0-9a-f+]*' || grep -o '0[.][0-9]*[.][0-9a-f+]*' /root/cvhd/src/out/build/switch/cvhd_version.h | head -1"
+$version = wsl -u root -e bash -lc "set -e; rm -rf $sd/shaders; cp $stage/cvhd.nro $sd/cvhd.nro; touch $sd/deko3d; mkdir -p $sd/shaders/missing; basename $stage | grep -o '0[.][0-9]*[.][0-9a-f+]*' || grep -o '0[.][0-9]*[.][0-9a-f+]*' /root/cvhd/src/out/build/switch/cvhd_version.h | head -1"
 $version = ($version | Select-Object -Last 1).Trim()
 if (-not $version) { throw 'staging failed (no version)' }
 Remove-Item "$dir\cvhd_log.txt", "$dir\cvhd_rex_log.txt", 'E:\Switch\Eden-cvhd\user\log\eden_log.txt' -ErrorAction SilentlyContinue

@@ -31,7 +31,7 @@ update `default.xexp`, `data/player_dll/*.dllp` and its `data/` files.
 breaks it).
 
 **Switch** (Atmosphère and hbmenu):
-1. Unzip the Switch zip to the root of the SD card. It creates `sdmc:/switch/cvhd/` (`cvhd.nro`, `deko3d`, `shaders/`).
+1. Unzip the Switch zip to the root of the SD card. It creates `sdmc:/switch/cvhd/` (`cvhd.nro`, `deko3d`; the shaders are inside the NRO).
 2. Copy `default.xex` and `data/` into `sdmc:/switch/cvhd/game/`.
    Builds after 0.300: also `default.xexp` into `game/`, the six `dll*.dllp` into `game/data/player_dll/`, and the
    whole extracted title update into `sdmc:/switch/cvhd/update/` (the game reads `update:\data\...`; the log
@@ -41,7 +41,7 @@ breaks it).
 Logs: `sdmc:/switch/cvhd/cvhd_log.txt` and `cvhd_rex_log.txt`.
 
 **Nintendo Switch 2** (homebrew under kaiHEN; **experimental: not run on a console yet**, no release, build it yourself):
-the same folder and game files as on the Switch, without `deko3d` and `shaders/` (this build draws with Vulkan, OunceVK).
+the same folder and game files as on the Switch, without `deko3d` (this build draws with Vulkan, OunceVK).
 The port's settings menu is not drawn. Hold L3 + R3 for one second to leave the game.
 
 **Windows 10/11 x64 and Linux x86-64** (a GPU with Vulkan 1.1):
