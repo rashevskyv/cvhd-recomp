@@ -167,6 +167,28 @@ void keep_clocks() {
     }
 }
 
+// The rates the console really runs at, read only: sys-clk or Horizon OC may set other ones than ours.
+void log_clocks() {
+    if (!hosversionAtLeast(8, 0, 0) || R_FAILED(clkrstInitialize())) {
+        std::printf("[clock] now: not readable (no clkrst)\n");
+        return;
+    }
+    u32 mhz[3] = {};  // 0 = not readable
+    for (int i = 0; i < 3; i++) {
+        ClkrstSession own;
+        u32 hz = 0;
+        if (clocks[i].open) {
+            clkrstGetClockRate(&clocks[i].session, &hz);
+        } else if (R_SUCCEEDED(clkrstOpenSession(&own, clocks[i].module, 3))) {
+            clkrstGetClockRate(&own, &hz);
+            clkrstCloseSession(&own);
+        }
+        mhz[i] = hz / 1000000;
+    }
+    clkrstExit();
+    std::printf("[clock] now: CPU %u MHz, GPU %u MHz, memory %u MHz\n", mhz[0], mhz[1], mhz[2]);
+}
+
 void restore_clocks() {
     if (!clkrst_up) {
         return;
@@ -574,7 +596,12 @@ void log_flush_loop(void*) {
             print_pc_profile();
             {
                 static unsigned reports = 0;
-                if (++reports % 15 == 0 && sampler_running) print_pc_cumulative();  // every 30 s
+                if (++reports % 15 == 0) {  // every 30 s
+                    if (sampler_running) print_pc_cumulative();
+#ifndef __SWITCH2__
+                    log_clocks();
+#endif
+                }
             }
             rex_nx_wait_report();
             {
@@ -767,6 +794,7 @@ extern "C" void userAppInit(void) {
     rex_nx_reserve_pool();
     appletSetAutoSleepDisabled(true);
     raise_clocks();
+    log_clocks();
     envSetExitFuncPtr(end_process);
 #endif
     register_thread(threadGetSelf(), "main");
