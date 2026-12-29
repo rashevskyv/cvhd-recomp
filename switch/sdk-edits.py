@@ -2075,3 +2075,18 @@ edit('src/ui/rex_app.cpp', [
      '#else' + NL + '  runtime_.reset();' + NL + '#endif' + NL + '}' + NL),
 ])
 print('changed (36):', *changed, sep=NL + '  ')
+
+# --- 37. No XMA worker wake after a kick (Switch). WriteRegister enables the kicked contexts and runs Work() on each
+# inline, so the woken worker swept 320 contexts and found nothing. Nothing else needs that wake: Enable() is only
+# called here, Work() blocks on the context lock and decodes until the output is full or the input ends, and Pause()
+# and Shutdown() set the event themselves. The anchor holds the inline decode: without it the wake must stay. --------
+kick_old = ('          context.SignalWorkDone();' + NL + '        }' + NL + '      }' + NL + '    }' + NL,
+            '    work_event_->Set();' + NL,
+            '  } else if (r >= XmaRegister::Context0Lock && r <= XmaRegister::Context9Lock) {' + NL)
+kick_new = (kick_old[0] + '#if !REX_PLATFORM_SWITCH  // Switch: decoded inline above, the worker has nothing to do' + NL +
+            kick_old[1] + '#endif' + NL + kick_old[2])
+kick_old = ''.join(kick_old)
+edit('src/audio/xma_decoder.cpp', [(kick_old, kick_new)])
+if kick_new not in open(os.path.join(SDK, 'src/audio/xma_decoder.cpp'), encoding='utf-8').read():
+    raise SystemExit('xma_decoder.cpp: anchor not found: inline decode + work_event_->Set() of the kick')
+print('changed (37):', *changed, sep=NL + '  ')
