@@ -211,6 +211,9 @@ class DkShaderObj : public Shader {
   bool loaded = false;
   DkShader geom{};           // vertex shaders: the rectangle-list geometry shader
   bool geom_loaded = false;
+  // The texture bindings a draw resolves: the last one of each fetch slot (LoadShader). The deko3d binding id is the
+  // fetch slot, so every earlier binding of a slot was overwritten before the draw.
+  std::vector<uint16_t> slot_bindings;
 };
 
 struct SysConstants {
@@ -532,6 +535,23 @@ class Deko3dCommandProcessor : public CommandProcessor {
     DkShaderObj* shader = new DkShaderObj(shader_type, hash, host_address, dword_count);
     string::StringBuffer disasm;
     shader->AnalyzeUcode(disasm);
+    const auto& tbs = shader->texture_bindings();
+    for (size_t i = 0; i < tbs.size(); i++) {
+      bool later = false;
+      for (size_t j = i + 1; j < tbs.size(); j++) {
+        if (tbs[j].fetch_constant != tbs[i].fetch_constant) continue;
+        later = true;
+        // Image, swizzle and clamp modes come from the fetch constant; only the instruction's filters can differ.
+        const auto& a = tbs[i].fetch_instr.attributes;
+        const auto& b = tbs[j].fetch_instr.attributes;
+        if (a.min_filter != b.min_filter || a.mag_filter != b.mag_filter)
+          Log("shader %016llX: tf%u is fetched with different filters (%u/%u, %u/%u): the slot's last fetch sets them for all",
+              (unsigned long long)hash, tbs[j].fetch_constant, uint32_t(a.min_filter), uint32_t(a.mag_filter), uint32_t(b.min_filter),
+              uint32_t(b.mag_filter));
+        break;
+      }
+      if (!later) shader->slot_bindings.push_back(uint16_t(i));
+    }
     shaders_.emplace(hash, shader);
     char name[512];
     std::snprintf(name, sizeof(name), "%sshader_%016llX.%s.dksh", shader_dir_.c_str(), (unsigned long long)hash,
@@ -564,8 +584,21 @@ class Deko3dCommandProcessor : public CommandProcessor {
                  bool major_mode_explicit) override {
     const double t0 = NowMs();
     const bool ok = IssueDrawImpl(prim_type, index_count, index_buffer_info, major_mode_explicit);
-    t_draw_ms_ += NowMs() - t0;
+    const double t1 = NowMs();
+    t_draw_ms_ += t1 - t0;
+    last_draw_ms_ = t1;
+    last_draw_wait_ms_ = t_work_wait_ms_;
     return ok;
+  }
+  // The command processor calls these around its waits for the guest: the empty ring and WAIT_REG_MEM polls with a
+  // wait of 0x100 and more. A spinning poll calls them in a tight loop: gaps under 2 us count as waiting.
+  void PrepareForWait() override {
+    const double n = NowMs();
+    wait_t0_ms_ = n - wait_end_ms_ < 0.002 ? wait_end_ms_ : n;
+  }
+  void ReturnFromWait() override {
+    wait_end_ms_ = NowMs();
+    t_work_wait_ms_ += wait_end_ms_ - wait_t0_ms_;
   }
   bool IssueDrawImpl(xenos::PrimitiveType prim_type, uint32_t index_count, IndexBufferInfo* index_buffer_info,
                      bool major_mode_explicit) {
@@ -641,11 +674,11 @@ class Deko3dCommandProcessor : public CommandProcessor {
     // scaled target sample linearly.
     const bool scaled_target = res720_ && EffectivePitch(regs.Get<reg::RB_SURFACE_INFO>()) == 1920;
     bool textures_ok = true;
-    uint32_t tb_index = 0;
-    for (const auto& tb : ps->texture_bindings()) {
+    for (const uint16_t tb_index : ps->slot_bindings) {
+      const auto& tb = ps->texture_bindings()[tb_index];
       auto fetch = regs.GetTextureFetch(tb.fetch_constant);
       const uint32_t* fw = reinterpret_cast<const uint32_t*>(&fetch);
-      uint64_t bind_key = ps->ucode_data_hash() ^ (uint64_t(tb_index++) * 0x9E3779B97F4A7C15ull) ^ (scaled_target ? 0x5CA1ED0000000000ull : 0);
+      uint64_t bind_key = ps->ucode_data_hash() ^ (uint64_t(tb_index) * 0x9E3779B97F4A7C15ull) ^ (scaled_target ? 0x5CA1ED0000000000ull : 0);
       for (int i = 0; i < 6; i++) bind_key = (bind_key ^ fw[i]) * 0x100000001B3ull;
       if (auto it = f.texbinds.find(bind_key); it != f.texbinds.end()) {
         Frame::TexBind& c = it->second;
@@ -655,7 +688,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
           if (MemoryChanged(*tex, c.base, c.bytes)) valid = false; else tex->checked_serial = serial_;
         }
         if (valid) {
-          dkCmdBufBindTextures(cmd, DkStage_Fragment, tb.fetch_constant, &c.handle, 1);
+          BindFragmentTexture(cmd, tb.fetch_constant, c.handle);
           texset_key = (texset_key ^ c.base) * 0x100000001B3ull + tb.fetch_constant;
           if (tcount < 32) tnames[tcount++] = TexName{tb.fetch_constant, c.base, tex->width, tex->height};
           texbind_hits_++;
@@ -690,7 +723,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
                 tex->from_resolve ? " (a resolve image)" : "");
       }
       DkResHandle handle = dkMakeTextureHandle(slot, sampler);
-      dkCmdBufBindTextures(cmd, DkStage_Fragment, tb.fetch_constant, &handle, 1);
+      BindFragmentTexture(cmd, tb.fetch_constant, handle);
       f.texbinds[bind_key] = Frame::TexBind{tex, handle, tex->guest_base, tex->mem_bytes, tex->width, tex->height, tex->from_resolve};
       texset_key = (texset_key ^ info.memory.base_address) * 0x100000001B3ull + tb.fetch_constant;
       if (tcount < 32) tnames[tcount++] = TexName{tb.fetch_constant, info.memory.base_address, tex->width, tex->height};
@@ -934,6 +967,11 @@ class Deko3dCommandProcessor : public CommandProcessor {
       }
       return;
     }
+    if (last_draw_ms_) {
+      t_tail_ms_ += NowMs() - last_draw_ms_;
+      t_tail_wait_ms_ += t_work_wait_ms_ - last_draw_wait_ms_;
+      last_draw_ms_ = 0;
+    }
     Frame& f = frames_[frame_];
     DkCmdBuf cmd = f.cmdbuf;
     HostImage* front = nullptr;
@@ -1144,6 +1182,16 @@ class Deko3dCommandProcessor : public CommandProcessor {
       std::sort(shown_ms_.begin(), shown_ms_.end());
       const size_t sn = shown_ms_.size();
       const size_t le34 = std::upper_bound(shown_ms_.begin(), shown_ms_.end(), 34.0) - shown_ms_.begin();
+      // Per presented frame on the command thread: busy = the swap-to-swap interval minus its three waits. Near the
+      // interval: this thread is the limit; a large wait for work: the guest is; large acquire or fence: vblank / GPU.
+      const double n = hud_window_swaps_;
+      const double interval = elapsed * 1000.0 / n;
+      std::printf("[nx] dk timeline ms/frame: swap interval %.2f = busy %.2f + wait for work %.2f + acquire %.2f + fence wait %.2f; "
+                  "last draw to swap %.2f (%.2f of it waiting for work); texture binds %.0f\n",
+                  interval, interval - (t_work_wait_ms_ + t_acquire_ms_ + t_fence_ms_) / n, t_work_wait_ms_ / n, t_acquire_ms_ / n,
+                  t_fence_ms_ / n, t_tail_ms_ / n, t_tail_wait_ms_ / n, tex_binds_ / n);
+      t_work_wait_ms_ = t_tail_ms_ = t_tail_wait_ms_ = 0;
+      tex_binds_ = 0;
       std::printf("[nx] dk time/s: draws+resolves %.0f ms, acquire %.0f ms, fence wait %.0f ms, gpu %.0f ms/%u frames, over %u frames (%.0f ms window); "
                   "draw phases ms: sync %.0f setup %.0f tex %.0f state %.0f vtx %.0f uni %.0f draw %.0f; uniform uploads vs %u ps %u sys %u; texture bind hits %u; late writes %u; "
                   "shown %zu: interval p50 %.1f p95 %.1f ms, %zu%% <= 34 ms\n",
@@ -1185,6 +1233,15 @@ class Deko3dCommandProcessor : public CommandProcessor {
   void BindDescriptorSets(Frame& f) {
     dkCmdBufBindImageDescriptorSet(f.cmdbuf, descriptors_.gpu + f.desc_offset, kMaxImageDescriptors);
     dkCmdBufBindSamplerDescriptorSet(f.cmdbuf, descriptors_.gpu + sampler_desc_offset_, kSamplerCount);
+    std::memset(last_tex_, 0xFF, sizeof(last_tex_));  // a new list: every texture is bound again
+  }
+
+  // A fragment texture binding stays across draws: bind a slot only when its handle changes.
+  void BindFragmentTexture(DkCmdBuf cmd, uint32_t slot, DkResHandle handle) {
+    if (last_tex_[slot] == handle) return;
+    last_tex_[slot] = handle;
+    tex_binds_++;
+    dkCmdBufBindTextures(cmd, DkStage_Fragment, slot, &handle, 1);
   }
 
   // The frame-rate mode, file sdmc:/switch/cvhd/fps (next to the shader dir), read at start and every 60 swaps, so it
@@ -2252,6 +2309,9 @@ class Deko3dCommandProcessor : public CommandProcessor {
   double t_draw_ms_ = 0, t_acquire_ms_ = 0, t_fence_ms_ = 0;  // see IssueDraw
   double t_phase_ms_[7] = {};  // IssueDrawImpl phases
   double t_gpu_ms_ = 0;  // GPU time between the frame's timestamps
+  // The dk timeline line: waits for the guest and the last draw to IssueSwap gap.
+  double wait_t0_ms_ = 0, wait_end_ms_ = 0, t_work_wait_ms_ = 0, last_draw_ms_ = 0, last_draw_wait_ms_ = 0, t_tail_ms_ = 0, t_tail_wait_ms_ = 0;
+  uint32_t last_tex_[32] = {}, tex_binds_ = 0;  // BindFragmentTexture
   uint32_t gpu_frames_ = 0;
   uint32_t uni_uploads_[3] = {};  // BindUniforms copies per second: vs, ps, sys
   uint32_t texbind_hits_ = 0;  // texture bindings served by the frame's cache
