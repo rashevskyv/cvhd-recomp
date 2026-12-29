@@ -1,0 +1,238 @@
+// Differential test of the native leaf functions (tests/guest_native_test.py writes the two .inc files and explains).
+// Every case runs the generated body and the hook from the same guest memory and PPCContext, then compares both byte
+// for byte. Build with the flags of the Switch build (-O3 -std=gnu++23: GCC contracts a*b+c) for a result that counts.
+// -DBARE: freestanding aarch64 Linux (devkitA64 has no Linux libc), for qemu-aarch64.
+// aarch64: the FLAGS / INCLUDES / DEFINES of guest_hooks.o in build.ninja, plus -DBARE -fno-pie -I OUT_DIR -c, then
+//   aarch64-none-elf-g++ -nostdlib -static -Wl,-e_start -Wl,--gc-sections -specs=/dev/null t.o -lc -lgcc -o t
+// -DSHIPPED: compare with the Switch build's own objects (see below) instead of a recompile of the generated text.
+// -DSTRICT: NaN bits count too. -DNO_NAN: no NaN inputs; STRICT must then pass.
+// x86 (without SHIPPED): -O0 -DFMT_HEADER_ONLY passes; -O3 differs on denormal inputs (likely GCC reordering float
+// ops around the FTZ/DAZ switches, not checked in the disassembly).
+#include "cvhd_pch.h"
+#include <rex/ppc.h>
+#include <cstdint>
+#include <cstring>
+#ifndef BARE
+#include <cstdio>
+#endif
+
+#ifdef __SWITCH__
+extern "C" {
+volatile uint8_t rex_nx_dirty[0x20000];
+volatile uint8_t rex_nx_dirty_coarse[0x200];
+}
+#endif
+
+// a small window over the constants the bodies read, the data and the stack
+constexpr uint32_t kData = 0x821F0000u, kBase = kData + 0x6000, kSize = 0x4000;
+constexpr uint32_t kObj = kBase + 0x1000, kSrc = kBase + 0x1400, kDst = kBase + 0x1A00, kOut = kBase + 0x2000,
+                   kBox = kBase + 0x2400, kConst = kData + 0x88C0, kStack = kBase + 0x3800;
+alignas(64) static uint8_t arena[kSize], start[kSize], after[kSize];
+static uint32_t g_dst, g_ok;
+
+static uint64_t rng_state = 0x9E3779B97F4A7C15ull;
+static uint32_t rnd() {
+  rng_state ^= rng_state << 13, rng_state ^= rng_state >> 7, rng_state ^= rng_state << 17;
+  return uint32_t(rng_state >> 16);
+}
+static uint32_t rnd_any_float() {  // edge cases as often as plain values
+  static const uint32_t edges[] = {0x00000000, 0x80000000, 0x3F800000, 0xBF800000, 0x7F800000, 0xFF800000,
+                                   0x7FC00000, 0xFFC00001, 0x7F800001, 0xFF812345, 0x00000001, 0x80000001,
+                                   0x007FFFFF, 0x00800000, 0x80800000, 0x477FE000, 0x477FE001, 0x477FDFFF,
+                                   0x47800000, 0x38800000, 0x387FFFFF, 0x33800000, 0x337FFFFF, 0x29000000,
+                                   0x28FFFFFF, 0x7F7FFFFF, 0x00FFFFFF, 0x3F000000};
+  switch (rnd() % 5) {
+    case 0: return edges[rnd() % (sizeof(edges) / 4)];
+    case 1: return rnd();
+    case 2: {  // small grid: equal values, so compares hit their edges
+      PPCRegister t;
+      t.f32 = float(int(rnd() % 9) - 4) * 0.5f;
+      return t.u32;
+    }
+    default: {
+      PPCRegister t;
+      t.f32 = float(int(rnd() % 4000001) - 2000000) / 997.0f;
+      return t.u32;
+    }
+  }
+}
+static uint32_t rnd_float() {
+  const uint32_t v = rnd_any_float();
+#ifdef NO_NAN
+  if ((v & 0x7FFFFFFF) > 0x7F800000) return v & 0xFF800000;  // infinity
+#endif
+  return v;
+}
+static void put(uint8_t* mem, uint32_t guest, uint32_t value) {
+  const uint32_t be = __builtin_bswap32(value);
+  std::memcpy(mem + (guest - kBase), &be, 4);
+}
+
+// the destination allocator of the packer: a stand-in that hands out g_dst and clobbers what a call may
+extern "C" void sub_8261B070(PPCContext& __restrict ctx, uint8_t* base) {
+  REX_STORE_U32(ctx.r4.u32, 0x12345678);
+  REX_STORE_U32(ctx.r4.u32 + 4, g_dst);
+  ctx.r3.s64 = g_ok;
+  ctx.r8.u64 = 0x1111, ctx.r10.u64 = 0x2222, ctx.r7.u64 = 0x3333;
+}
+extern "C" void sub_826567D8(PPCContext& __restrict, uint8_t*) {}  // the packed-data copy: the hook leaves that path to the body
+#ifdef SHIPPED
+// the reference is the machine code of the Switch build: link its cvhd_recomp.{20,117,127}.o (-Wl,--gc-sections);
+// the hooks are renamed so that the calls inside those objects stay on the recompiled bodies
+extern "C" void __imp__sub_824D3CB8(PPCContext& __restrict, uint8_t*);
+extern "C" void __imp__sub_825FF700(PPCContext& __restrict, uint8_t*);
+extern "C" void __imp__sub_825FFA78(PPCContext& __restrict, uint8_t*);
+extern "C" void __imp__sub_8261B130(PPCContext& __restrict, uint8_t*);
+#define orig_824D3CB8 __imp__sub_824D3CB8
+#define orig_825FF700 __imp__sub_825FF700
+#define orig_825FFA78 __imp__sub_825FFA78
+#define orig_8261B130 __imp__sub_8261B130
+#define sub_824D3CB8 native_824D3CB8
+#define sub_825FF700 native_825FF700
+#define sub_825FFA78 native_825FFA78
+#define sub_8261B130 native_8261B130
+#else
+#include "guest_orig.inc"
+extern "C" void __imp__sub_8261B130(PPCContext& __restrict ctx, uint8_t* base) { orig_8261B130(ctx, base); }
+#endif
+#include "guest_native.inc"
+
+#ifdef BARE
+static long sys3(long n, long a, long b, long c) {
+  register long x8 asm("x8") = n, x0 asm("x0") = a, x1 asm("x1") = b, x2 asm("x2") = c;
+  asm volatile("svc 0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+  return x0;
+}
+static void print(const char* s) { sys3(64, 1, long(s), long(std::strlen(s))); }
+#else
+static void print(const char* s) { std::fputs(s, stdout); }
+#endif
+static void print_num(long long v) {
+  char buf[24], *p = buf + 23;
+  *p = 0;
+  unsigned long long u = v;
+  do *--p = char('0' + u % 10); while (u /= 10);
+  print(p);
+}
+
+using Fn = void (*)(PPCContext& __restrict, uint8_t*);
+alignas(64) static PPCContext in, ca, cb;
+static int failures, nan_cases;
+
+// GCC may swap the operands of an add or multiply, and two NaN operands then leave the other one's payload: words
+// that are NaN on both sides are counted apart, not failed.
+static bool nan32(uint32_t v) { return (v & 0x7FFFFFFF) > 0x7F800000; }
+static bool nan64(uint64_t v) { return (v & 0x7FFFFFFFFFFFFFFFull) > 0x7FF0000000000000ull; }
+static void forgive_nans(uint8_t* got, const uint8_t* want, size_t size, bool guest_memory, bool* forgiven) {
+  for (size_t i = 0; i + 8 <= size; i += 8) {
+    if (std::memcmp(got + i, want + i, 8) == 0) continue;
+    uint64_t a, b;
+    std::memcpy(&a, got + i, 8), std::memcpy(&b, want + i, 8);
+    if (!guest_memory && nan64(a) && nan64(b)) {
+      std::memcpy(got + i, want + i, 8), *forgiven = true;
+      continue;
+    }
+    for (size_t j = i; j < i + 8; j += 4) {
+      uint32_t x, y;
+      std::memcpy(&x, got + j, 4), std::memcpy(&y, want + j, 4);
+      if (guest_memory) x = __builtin_bswap32(x), y = __builtin_bswap32(y);
+      if (x != y && nan32(x) && nan32(y)) std::memcpy(got + j, want + j, 4), *forgiven = true;
+    }
+  }
+}
+
+static void compare(const char* name, Fn orig, Fn native, int iteration) {
+  uint8_t* base = arena - kBase;
+  std::memcpy(arena, start, kSize);
+  std::memcpy(&ca, &in, sizeof(PPCContext));
+  ca.fpscr.disableFlushModeUnconditional();
+  if (iteration & 1) ca.fpscr.enableFlushModeUnconditional();  // either mode on entry
+  orig(ca, base);
+  std::memcpy(after, arena, kSize);
+  std::memcpy(arena, start, kSize);
+  std::memcpy(&cb, &in, sizeof(PPCContext));
+  cb.fpscr.disableFlushModeUnconditional();
+  if (iteration & 1) cb.fpscr.enableFlushModeUnconditional();
+  native(cb, base);
+  bool forgiven = false;
+#ifndef STRICT
+  forgive_nans(arena, after, kSize, true, &forgiven);
+  forgive_nans(reinterpret_cast<uint8_t*>(&cb), reinterpret_cast<uint8_t*>(&ca), sizeof(PPCContext), false, &forgiven);
+#endif
+  nan_cases += forgiven;
+  const bool mem = std::memcmp(arena, after, kSize) != 0, regs = std::memcmp(&ca, &cb, sizeof(PPCContext)) != 0;
+  if (!mem && !regs) return;
+  if (failures++ < 10) {
+    print("FAIL "), print(name), print(" case "), print_num(iteration);
+    if (mem)
+      for (uint32_t i = 0; i < kSize; i++)
+        if (arena[i] != after[i]) {
+          uint32_t x, y;
+          std::memcpy(&x, after + (i & ~3u), 4), std::memcpy(&y, arena + (i & ~3u), 4);
+          print(" memory at "), print_num(kBase + (i & ~3u)), print(" generated "), print_num(__builtin_bswap32(x));
+          print(" native "), print_num(__builtin_bswap32(y)), print(" sp "), print_num(in.r1.u32);
+          break;
+        }
+    if (regs)
+      for (size_t i = 0; i < sizeof(PPCContext); i++)
+        if (reinterpret_cast<uint8_t*>(&ca)[i] != reinterpret_cast<uint8_t*>(&cb)[i]) {
+          print(" context offset "), print_num(i);
+          break;
+        }
+    print("\n");
+  }
+}
+
+static void reset() {
+  uint32_t* words = reinterpret_cast<uint32_t*>(&in);
+  for (size_t i = 0; i < sizeof(PPCContext) / 4; i++) words[i] = rnd();
+  in.fpscr = PPCContext{}.fpscr;
+  in.fpscr.loadFromHost();
+  in.r1.u64 = kStack;
+  for (uint32_t i = 0; i < 0x200; i += 4) put(start, kStack - 0x100 + i, rnd());
+}
+
+static int run() {
+  static const uint32_t half[4] = {0x3F000000, 0x3F000000, 0x3F000000, 0x3F000000};
+  for (uint32_t i = 0; i < kSize; i++) start[i] = uint8_t(rnd());
+
+  for (int it = 0; it < 400000; it++) {
+    reset();
+    for (uint32_t i = 0; i < 0x40; i += 4) put(start, kBox + i, rnd_float());
+    for (int i = 0; i < 4; i++) put(start, kConst + 4 * i, it & 2 ? rnd_float() : half[i]);
+    // vec2 add; the two-corner box with its output over an input in some cases; point in box
+    in.r3.u64 = kBox + 4 * (rnd() % 12), in.r4.u64 = kBox + 4 * (rnd() % 12), in.r5.u64 = kBox + 4 * (rnd() % 12);
+    compare("824D3CB8", orig_824D3CB8, sub_824D3CB8, it);
+    compare("825FF700", orig_825FF700, sub_825FF700, it);
+    in.r3.u64 = kBox + 4 * (rnd() % 12), in.r4.u64 = kBox + 4 * (rnd() % 12);
+    compare("825FFA78", orig_825FFA78, sub_825FFA78, it);
+  }
+
+  for (int it = 0; it < 6000; it++) {
+    reset();
+    // constants: random (finite or not) in half of the cases, small plain ones in the other
+    for (uint32_t i = 0; i < 64; i += 4) {
+      PPCRegister t;
+      t.f32 = float(int(rnd() % 2001) - 1000) / 16.0f;
+      put(start, kData + 28096 + i, it & 2 ? rnd_float() : t.u32);
+    }
+    if (it & 4)  // the flag / shift vector as integers
+      for (uint32_t i = 0; i < 16; i += 4) put(start, kData + 28128 + i, rnd());
+    const uint32_t count = it % 17 == 0 ? 0 : 1 + rnd() % 24;
+    const uint32_t src = kSrc + 4 * (rnd() % 8) + (it % 31 == 0 ? 2 : 0);  // any word alignment; some not word aligned
+    for (uint32_t i = 0; i < 0x500; i += 4) put(start, kSrc + i, rnd_float());
+    g_dst = it % 5 == 0 ? src + 4 * (rnd() % 24) - 32 : kDst + 4 * (rnd() % 8);  // some overlap the source
+    g_ok = it % 19 != 0;
+    put(start, kObj + 404, 0), put(start, kObj + 416, count), put(start, kObj + 424, src);
+    in.r3.u64 = kObj, in.r4.u64 = kObj, in.r5.u64 = kOut;
+    compare("8261B130", orig_8261B130, sub_8261B130, it);
+  }
+  print("failures: "), print_num(failures), print(", NaN-payload-only cases: "), print_num(nan_cases), print("\n");
+  return failures != 0;
+}
+
+#ifdef BARE
+extern "C" void _start() { sys3(93, run(), 0, 0); __builtin_unreachable(); }
+#else
+int main() { return run(); }
+#endif

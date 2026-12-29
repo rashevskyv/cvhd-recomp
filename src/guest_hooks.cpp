@@ -6,6 +6,7 @@
 #include <cstring>
 #ifdef __SWITCH__
 #include <switch.h>
+#include "cvhd_pch.h"  // REX_LOAD_* / REX_STORE_*: the generated code's accessors (address fold, dirty mark)
 #else
 #include <rex/cvar.h>
 #include <thread>
@@ -104,3 +105,285 @@ CVHD_MEMSET_HOOK(sub_83262A20)
 CVHD_MEMMOVE_HOOK(sub_830B2AE0)
 CVHD_MEMMOVE_HOOK(sub_830B3010)
 CVHD_MEMSET_HOOK(sub_830B2A40)
+
+#ifdef __SWITCH__  // proven against the Switch build's code only; other hosts keep the recompiled bodies
+// BEGIN native leaf functions (tests/guest_native_test.py cuts this block out and compares it with the generated code)
+// Hot guest functions rewritten natively. Same memory writes (dead stack slots too) and same PPCContext on return as
+// the recompiled bodies, except which bits a NaN carries (the compiler picks them per site). Precondition (the guest ABI): no pointer argument points below the caller's r1.
+
+static inline float cvhd_lfs(uint8_t* base, uint32_t ea) {
+  PPCRegister t;
+  t.u32 = REX_LOAD_U32(ea);
+  return t.f32;
+}
+static inline void cvhd_stfs(uint8_t* base, uint32_t ea, float f) {
+  PPCRegister t;
+  t.f32 = f;
+  REX_STORE_U32(ea, t.u32);
+}
+static inline simde__m128i cvhd_lvx(uint8_t* base, uint32_t ea) {  // guest word 0 = lane 3
+  return simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(ea & ~0xFu)),
+                               simde_mm_load_si128((simde__m128i*)VectorMaskL));
+}
+static inline void cvhd_stvx(uint8_t* base, uint32_t ea, simde__m128 v) {
+  simde_mm_store_si128((simde__m128i*)REX_RAW_STORE_ADDR(ea & ~0xFu),
+                       simde_mm_shuffle_epi8(simde_mm_castps_si128(v), simde_mm_load_si128((simde__m128i*)VectorMaskL)));
+}
+static inline void cvhd_splat(uint8_t* base, uint32_t ea, float f) {  // four stfs of the same value
+  cvhd_stfs(base, ea, f), cvhd_stfs(base, ea + 4, f), cvhd_stfs(base, ea + 8, f), cvhd_stfs(base, ea + 12, f);
+}
+// vpkd3d128 FLOAT16: truncates, saturates to 0x7FFF above 65504 (NaN and infinity too)
+static inline uint32_t cvhd_half(uint32_t x) {
+  const uint32_t a = x & 0x7FFFFFFF, sign = (x >> 16) & 0x8000, e = a >> 23, m = (a >> 13) & 0x3FF;
+  if (a > 0x477FE000) return sign | 0x7FFF;
+  return sign | (e > 0x70 ? ((e - 0x70) << 10) + m : e < 0x52 ? 0 : (0x400 + m) >> (0x71 - e));
+}
+
+// Vertex packer, 40 bytes -> 20: the largest hot spot (~21,000 vertices a frame).
+// r4 = object (+404 != 0: already packed data, +416 count, +424 source), r5 = receives the buffer handle.
+extern "C" void __imp__sub_8261B130(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_8261B070(PPCContext& __restrict ctx, uint8_t* base);  // allocates the destination buffer
+extern "C" void sub_8261B130(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t obj = ctx.r4.u32, out = ctx.r5.u32;
+  // the copy path, and a source the word loads below do not cover: the recompiled body
+  if (REX_LOAD_U32(obj + 404) != 0 || (REX_LOAD_U32(obj + 424) & 3) != 0) {
+    __imp__sub_8261B130(ctx, base);
+    return;
+  }
+  uint32_t ea = ctx.r1.u32 - 128;
+  REX_STORE_U32(ea, ctx.r1.u32);
+  ctx.r1.u32 = ea;
+  const uint64_t count0 = REX_LOAD_U32(obj + 416);
+  ctx.r4.s64 = ctx.r1.s64 + 80;
+  ctx.r5.s64 = static_cast<int64_t>(count0 * 20);
+  ctx.lr = 0x8261B164;
+  sub_8261B070(ctx, base);
+  if ((ctx.r3.u32 & 0xFF) == 0) {
+    ctx.r3.s64 = 0;
+    ctx.r1.s64 += 128;
+    return;
+  }
+  uint32_t count = REX_LOAD_U32(obj + 416);
+  ctx.r6.s64 = 0;
+  ctx.r9.u64 = REX_LOAD_U32(obj + 424);
+  if (count != 0) {
+    const int64_t kData = -2111897600;  // 0x821F0000: the packer's constant vectors
+    ctx.r10.u64 = REX_LOAD_U32(ctx.r1.u32 + 84);
+    ctx.r10.s64 += 12;
+    ctx.r4.s64 = 12;
+    ctx.r5.s64 = 4;
+    ctx.r3.s64 = kData + 28128;
+    ctx.fpscr.enableFlushMode();
+    ctx.r7.s64 = kData + 28112;
+    const simde__m128i offset = cvhd_lvx(base, uint32_t(kData + 28144));
+    simde_mm_store_si128((simde__m128i*)ctx.v6.u8, simde_mm_castps_si128(simde_mm_set1_ps(3.0f)));
+    simde_mm_store_si128((simde__m128i*)ctx.v8.u8, cvhd_lvx(base, uint32_t(kData + 28096)));
+    simde_mm_store_si128((simde__m128i*)ctx.v7.u8, cvhd_lvx(base, uint32_t(kData + 28112)));
+    const simde__m128 add = simde_mm_load_ps(ctx.v8.f32), mul = simde_mm_load_ps(ctx.v7.f32);
+    const simde__m128 three = simde_mm_load_ps(ctx.v6.f32);
+    const simde__m128i sign = simde_mm_set1_epi32(int(0x80000000));
+    // ponytail: constants read once (the original re-reads one per vertex); they are the exe's read-only data
+    const simde__m128i k = cvhd_lvx(base, ctx.r3.u32);
+    const simde__m128 scale = simde_mm_castsi128_ps(simde_mm_shuffle_epi32(k, 0xF3));
+    const simde__m128i shift = simde_mm_and_si128(k, simde_mm_set1_epi32(0x1F));
+    const simde__m128i flags = simde_mm_srli_epi32(k, 8);
+    const simde__m128i sel10 = simde_mm_shuffle_epi32(flags, 0xAA), sel9 = simde_mm_shuffle_epi32(flags, 0x55);
+    simde__m128i v0, v11, v12, v13;
+    do {
+      const uint32_t src = ctx.r9.u32;
+      const uint32_t pos0 = REX_LOAD_U32(src), pos1 = REX_LOAD_U32(src + 4);
+      const uint32_t pos2 = REX_LOAD_U32(src + 8), pos3 = REX_LOAD_U32(src + 12);
+      const uint32_t n0 = REX_LOAD_U32(src + 16), n1 = REX_LOAD_U32(src + 20), n2 = REX_LOAD_U32(src + 24);
+      const uint32_t color = REX_LOAD_U32(src + 28), uv0 = REX_LOAD_U32(src + 32), uv1 = REX_LOAD_U32(src + 36);
+
+      // vertex colour bytes as 1.0 + byte * 2^-23, then vmaddfp
+      const simde__m128 c = simde_mm_add_ps(
+          simde_mm_mul_ps(mul, simde_mm_castsi128_ps(simde_mm_set_epi32(
+                                   int(((color >> 16) & 0xFF) | 0x3F800000), int(((color >> 8) & 0xFF) | 0x3F800000),
+                                   int((color & 0xFF) | 0x3F800000), int((color >> 24) | 0x3F800000)))),
+          add);
+      const uint32_t dst = ctx.r10.u32 - 12;
+      ea = dst & ~3u;
+      REX_STORE_U32(ea, (cvhd_half(pos0) << 16) | cvhd_half(pos1));
+      ea = (dst + 4) & ~3u;
+      REX_STORE_U32(ea, (cvhd_half(pos2) << 16) | cvhd_half(pos3));
+
+      const simde__m128 packed = simde_mm_xor_ps(
+          simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_shuffle_ps(c, c, 0xB1), simde_mm_castsi128_ps(offset)), three),
+          simde_mm_castsi128_ps(sign));
+      v12 = simde_mm_castps_si128(packed);
+      alignas(16) float lane[4];
+      simde_mm_store_ps(lane, packed);
+      uint32_t argb = 0;  // vpkd3d128 D3DCOLOR: clamp to [3.0, 3.0 + 255 ulp], keep the low byte
+      for (int i = 0; i < 4; i++) {
+        PPCRegister t;
+        t.u32 = 0x404000FF;
+        t.f32 = !(lane[i] >= 3.0f) ? 3.0f : (lane[i] > t.f32 ? t.f32 : lane[i]);
+        argb |= (t.u32 & 0xFF) << ((i == 0) ? 24 : (i - 1) * 8);
+      }
+
+      // the normal, scaled, rounded and shifted into one word (lane 0 never reaches the result)
+      const simde__m128 n = simde_mm_mul_ps(simde_mm_castsi128_ps(simde_mm_set_epi32(int(n0), int(n1), int(n2), 0)), scale);
+      const simde__m128i bits = simde_mm_sllv_epi32(
+          rex::ppc::simde_mm_vctsxs(simde_mm_round_ps(n, SIMDE_MM_FROUND_TO_NEAREST_INT | SIMDE_MM_FROUND_NO_EXC)), shift);
+      v13 = simde_mm_shuffle_epi32(bits, 0xFF);
+      v11 = simde_mm_shuffle_epi32(bits, 0x55);
+      v12 = simde_mm_shuffle_epi32(bits, 0xAA);
+      v12 = simde_mm_or_si128(simde_mm_andnot_si128(sel10, v12), simde_mm_and_si128(sel10, v13));
+      v0 = simde_mm_or_si128(simde_mm_andnot_si128(sel9, v11), simde_mm_and_si128(sel9, v12));
+
+      ea = (ctx.r10.u32 - 4) & ~3u;
+      REX_STORE_U32(ea, uint32_t(simde_mm_cvtsi128_si32(v0)));  // a splat: every lane is the same
+      ea = ctx.r10.u32 & ~3u;
+      REX_STORE_U32(ea, argb);
+      ea = (ctx.r10.u32 + 4) & ~3u;
+      REX_STORE_U32(ea, (cvhd_half(uv0) << 16) | cvhd_half(uv1));
+
+      ctx.r7.s64 = ctx.r10.s64 - 12;
+      ctx.r6.s64 += 1;
+      ctx.r9.s64 += 40;
+      ctx.r10.s64 += 20;
+      count = REX_LOAD_U32(obj + 416);
+    } while (ctx.r6.u32 < count);
+    ctx.r8.u64 = count;
+    simde_mm_store_si128((simde__m128i*)ctx.v0.u8, v0);
+    simde_mm_store_si128((simde__m128i*)ctx.v9.u8, sel9);
+    simde_mm_store_si128((simde__m128i*)ctx.v10.u8, sel10);
+    simde_mm_store_si128((simde__m128i*)ctx.v11.u8, v11);
+    simde_mm_store_si128((simde__m128i*)ctx.v12.u8, v12);
+    simde_mm_store_si128((simde__m128i*)ctx.v13.u8, v13);
+  }
+  REX_STORE_U32(out, REX_LOAD_U32(ctx.r1.u32 + 80));
+  ctx.r3.s64 = 1;
+  ctx.r1.s64 += 128;
+}
+
+// vec2 add: *r3 = *r4 + *r5 (2,500-3,700 calls a frame, with the two below)
+extern "C" void sub_824D3CB8(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t sp = ctx.r1.u32, r3 = ctx.r3.u32, r4 = ctx.r4.u32, r5 = ctx.r5.u32;
+  ctx.fpscr.disableFlushMode();
+  const float ax = cvhd_lfs(base, r4), bx = cvhd_lfs(base, r5);
+  ctx.f12.f64 = double(cvhd_lfs(base, r4 + 4));
+  const float by = cvhd_lfs(base, r5 + 4);
+  cvhd_stfs(base, sp - 16, ax), cvhd_stfs(base, sp - 12, bx);
+  cvhd_stfs(base, sp - 8, float(ctx.f12.f64)), cvhd_stfs(base, sp - 4, by);
+  ctx.fpscr.enableFlushMode();  // vaddfp: denormals flush here, not in the loads above
+  const simde__m128 sum = simde_mm_add_ps(
+      simde_mm_setr_ps(cvhd_lfs(base, sp - 16), cvhd_lfs(base, sp - 8), 0, 0),
+      simde_mm_setr_ps(cvhd_lfs(base, sp - 12), cvhd_lfs(base, sp - 4), 0, 0));
+  cvhd_stfs(base, sp - 32, simde_mm_cvtss_f32(sum));
+  cvhd_stfs(base, sp - 28, simde_mm_cvtss_f32(simde_mm_shuffle_ps(sum, sum, 0x55)));
+  ctx.fpscr.disableFlushMode();
+  cvhd_stfs(base, sp - 24, float(ctx.f12.f64)), cvhd_stfs(base, sp - 20, float(ctx.f12.f64));
+  ctx.f13.f64 = double(cvhd_lfs(base, sp - 28));
+  cvhd_splat(base, sp - 16, float(ctx.f13.f64));
+  REX_STORE_U64(r3, REX_LOAD_U64(sp - 32));
+  ctx.r6.s64 = ctx.r8.s64 = ctx.r9.s64 = ctx.r10.s64 = ctx.r1.s64 - 16;
+  ctx.r7.s64 = ctx.r1.s64 - 32;
+}
+
+// Box from two corners: *r3 = {(a + b) * k, |(b - a) * k|} for a = *r4, b = *r5 (k: the vector at 0x821F88C0, one half)
+extern "C" void sub_825FF700(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t sp = ctx.r1.u32, r3 = ctx.r3.u32, r4 = ctx.r4.u32, r5 = ctx.r5.u32;
+  ctx.lr = 0x825FF708;
+  ctx.fpscr.disableFlushMode();
+  cvhd_stfs(base, sp - 80, cvhd_lfs(base, r4)), cvhd_stfs(base, sp - 76, cvhd_lfs(base, r4 + 4));
+  cvhd_stfs(base, sp - 96, cvhd_lfs(base, r5)), cvhd_stfs(base, sp - 92, cvhd_lfs(base, r5 + 4));
+  ctx.fpscr.enableFlushMode();
+  const simde__m128 k = simde_mm_castsi128_ps(cvhd_lvx(base, 0x821F88C0u));
+  simde__m128 sum = simde_mm_add_ps(
+      simde_mm_setr_ps(cvhd_lfs(base, sp - 96), cvhd_lfs(base, sp - 92), 0, 0),
+      simde_mm_setr_ps(cvhd_lfs(base, sp - 80), cvhd_lfs(base, sp - 76), 0, 0));
+  const simde__m128 cx = simde_mm_mul_ps(simde_mm_shuffle_ps(sum, sum, 0x00), k);
+  const simde__m128 cy = simde_mm_mul_ps(simde_mm_shuffle_ps(sum, sum, 0x55), k);
+  cvhd_stfs(base, sp - 80, simde_mm_cvtss_f32(simde_mm_shuffle_ps(cx, cx, 0xFF)));  // lane 3 = guest word 0
+  cvhd_stfs(base, sp - 76, simde_mm_cvtss_f32(simde_mm_shuffle_ps(cy, cy, 0xFF)));
+  REX_STORE_U64(r3, REX_LOAD_U64(sp - 80));
+
+  ctx.fpscr.disableFlushMode();  // the arguments are read again: r3 may alias them
+  const float bx = cvhd_lfs(base, r5), ax = cvhd_lfs(base, r4);
+  ctx.f12.f64 = double(cvhd_lfs(base, r4 + 4));
+  ctx.f11.f64 = double(cvhd_lfs(base, r5 + 4));
+  cvhd_stfs(base, sp - 96, ax), cvhd_stfs(base, sp - 92, float(ctx.f12.f64));
+  cvhd_stfs(base, sp - 64, bx), cvhd_stfs(base, sp - 60, float(ctx.f11.f64));
+  cvhd_stfs(base, sp - 72, float(ctx.f12.f64)), cvhd_stfs(base, sp - 68, float(ctx.f12.f64));
+  ctx.fpscr.enableFlushMode();
+  const simde__m128 diff = simde_mm_sub_ps(
+      simde_mm_setr_ps(cvhd_lfs(base, sp - 64), cvhd_lfs(base, sp - 60), 0, 0),
+      simde_mm_setr_ps(cvhd_lfs(base, sp - 96), cvhd_lfs(base, sp - 92), 0, 0));
+  cvhd_stfs(base, sp - 72, simde_mm_cvtss_f32(simde_mm_shuffle_ps(diff, diff, 0x55)));  // the unscaled dy stays
+  cvhd_stfs(base, sp - 68, simde_mm_cvtss_f32(simde_mm_shuffle_ps(diff, diff, 0x55)));
+  const simde__m128 ex = simde_mm_mul_ps(simde_mm_shuffle_ps(diff, diff, 0x00), k);
+  const simde__m128 ey = simde_mm_mul_ps(simde_mm_shuffle_ps(diff, diff, 0x55), k);
+  cvhd_stvx(base, sp - 96, ex);
+  cvhd_stfs(base, sp - 80, simde_mm_cvtss_f32(simde_mm_shuffle_ps(ex, ex, 0xFF)));
+  cvhd_stfs(base, sp - 76, simde_mm_cvtss_f32(simde_mm_shuffle_ps(ey, ey, 0xFF)));
+  REX_STORE_U64(r3 + 8, REX_LOAD_U64(sp - 80));
+
+  const simde__m128 negate = simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)));
+  const simde__m128 hx = simde_mm_set1_ps(cvhd_lfs(base, r3 + 8));
+  const simde__m128 hy = simde_mm_set1_ps(cvhd_lfs(base, r3 + 12));
+  const simde__m128 absx = simde_mm_max_ps(hx, simde_mm_xor_ps(hx, negate));
+  const simde__m128 absy = simde_mm_max_ps(hy, simde_mm_xor_ps(hy, negate));
+  cvhd_stvx(base, sp - 64, absy);
+  ctx.fpscr.disableFlushMode();
+  ctx.f13.f64 = double(simde_mm_cvtss_f32(absy));
+  cvhd_stfs(base, r3 + 12, float(ctx.f13.f64));
+  cvhd_stfs(base, r3 + 8, simde_mm_cvtss_f32(absx));
+  ctx.r4.s64 = ctx.r1.s64 - 96;
+  ctx.r5.s64 = ctx.r1.s64 - 80;
+  ctx.r6.s64 = ctx.r7.s64 = ctx.r8.s64 = ctx.r9.s64 = ctx.r10.s64 = ctx.r1.s64 - 64;
+}
+
+// Point in box: r3 = the point *r3 is inside *r4 = {centre x, y, half width, height}, edges included
+extern "C" void sub_825FFA78(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t point = ctx.r3.u32, box = ctx.r4.u32;
+  REX_STORE_U32(ctx.r1.u32 - 8, uint32_t(ctx.lr));
+  const uint32_t lr = uint32_t(ctx.lr);
+  REX_STORE_U64(ctx.r1.u32 - 16, 0);  // std r31: a local of the generated function, zero there
+  uint32_t ea = ctx.r1.u32 - 160;
+  REX_STORE_U32(ea, ctx.r1.u32);
+  ctx.r1.u32 = ea;
+  const uint32_t sp = ea;
+  ctx.r5.s64 = ctx.r4.s64 + 8;
+  ctx.r3.s64 = ctx.r1.s64 + 80;
+  sub_824D3CB8(ctx, base);  // {x + w, y + h} at sp + 80
+  ctx.f12.f64 = double(cvhd_lfs(base, box));
+  cvhd_stfs(base, sp + 96, cvhd_lfs(base, box + 12)), cvhd_stfs(base, sp + 112, cvhd_lfs(base, box + 4));
+  cvhd_stfs(base, sp + 100, cvhd_lfs(base, box + 8)), cvhd_stfs(base, sp + 104, float(ctx.f12.f64));
+  const float px = cvhd_lfs(base, point);
+
+  ctx.fpscr.enableFlushMode();  // stays on to the return, as in the original
+  const auto greater = [](float a, float b) {  // vcmpgtfp. of two splats
+    return simde_mm_movemask_ps(simde_mm_cmpgt_ps(simde_mm_set1_ps(a), simde_mm_set1_ps(b))) == 0xF;
+  };
+  const auto sub = [](float a, float b) { return simde_mm_sub_ps(simde_mm_set1_ps(a), simde_mm_set1_ps(b)); };
+  cvhd_stvx(base, sp + 128, sub(cvhd_lfs(base, sp + 112), cvhd_lfs(base, sp + 96)));  // y - h
+  const float xmin = simde_mm_cvtss_f32(sub(cvhd_lfs(base, sp + 104), cvhd_lfs(base, sp + 100)));
+  // what each exit leaves in the two scratch vectors (sp+96, sp+112), f13 and r10
+  float left = cvhd_lfs(base, sp + 104), right = xmin, last = xmin;
+  uint32_t r10 = 112;
+  bool inside = false;
+  if (!greater(xmin, px)) {
+    left = last = cvhd_lfs(base, sp + 80), right = px, r10 = 96;
+    if (!greater(px, left)) {
+      const float py = cvhd_lfs(base, point + 4);
+      left = py, right = last = cvhd_lfs(base, sp + 128);
+      if (!greater(right, py)) {
+        right = last = cvhd_lfs(base, sp + 84);
+        inside = !greater(py, right);
+      }
+    }
+  }
+  cvhd_splat(base, sp + 96, left);
+  cvhd_splat(base, sp + 112, right);
+  ctx.f13.f64 = double(last);
+  ctx.r5.s64 = ctx.r6.s64 = ctx.r7.s64 = ctx.r9.s64 = ctx.r1.s64 + 112;
+  ctx.r8.s64 = ctx.r1.s64 + 96;
+  ctx.r10.s64 = ctx.r1.s64 + r10;
+  ctx.r3.s64 = inside;
+  ctx.r1.s64 += 160;
+  ctx.lr = lr;
+}
+// END native leaf functions
+#endif
