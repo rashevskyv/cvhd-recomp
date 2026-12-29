@@ -1292,13 +1292,25 @@ class Deko3dCommandProcessor : public CommandProcessor {
     // order without a fence: the data read after this point is at least as new as the marks read here.
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     const uint64_t* words = reinterpret_cast<const uint64_t*>(const_cast<const uint8_t*>(rex_nx_dirty));
+    const uint8_t* coarse = const_cast<const uint8_t*>(rex_nx_dirty_coarse);
     for (uint32_t c = 0; c < 0x200; c++) {
+      // This runs at every draw (2.5 ms a frame on the GPU command thread): eight clean regions are one test.
+      if (!(c & 7)) {
+        uint64_t marked, recent;
+        std::memcpy(&marked, coarse + c, 8);
+        std::memcpy(&recent, recent_coarse_ + c, 8);
+        if (!(marked | recent)) { c += 7; continue; }
+      }
       // A region seen dirty in this or the previous frame is scanned again even when its coarse byte is 0: on ARM the
       // writer's coarse byte can become visible before its fine byte, and clearing the coarse byte then lost the fine
       // one (a texture that updated seconds late or never: the grey portrait, the green flashes; 0.266).
       if (!rex_nx_dirty_coarse[c] && !recent_coarse_[c]) continue;
       if (rex_nx_dirty_coarse[c]) recent_coarse_[c] = 2;
       rex_nx_dirty_coarse[c] = 0;
+      // A recent region is most often clean: all 32 words at once (the compiler makes it vector loads), not 32 tests.
+      uint64_t any = 0;
+      for (uint32_t w = c * 32; w < c * 32 + 32; w++) any |= words[w];
+      if (!any) continue;
       for (uint32_t w = c * 32; w < c * 32 + 32; w++) {
         if (!words[w]) continue;
         for (uint32_t i = w * 8; i < w * 8 + 8; i++) {
