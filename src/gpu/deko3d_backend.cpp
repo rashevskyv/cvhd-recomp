@@ -954,6 +954,15 @@ class Deko3dCommandProcessor : public CommandProcessor {
       dkCmdBufBarrier(cmd, DkBarrier_Full, 0);
     }
     if (swaps_ < 5) Log("swap #%u: acquiring a swapchain image", swaps_ + 1);
+    // Early submit (hcu-switch 350edf4, TMNT c87cfc7): the scene is its own list, on the GPU before the acquire.
+    // dkQueueAcquireImage queues a GPU wait for the image's release (a vblank) before every later submit, so the whole
+    // scene waited behind it. Now only the present pass (list two; same command buffer and fence) waits.
+    // The end timestamp goes with the scene: the acquire wait is the vblank, not GPU work.
+    dkCmdBufBarrier(cmd, DkBarrier_Full, 0);
+    if (f.ts_off != UINT32_MAX) dkCmdBufReportCounter(cmd, DkCounter_Timestamp, f.data.gpu + f.ts_off + 16);
+    dkQueueSubmitCommands(queue_, dkCmdBufFinishList(cmd));
+    dkQueueFlush(queue_);
+    BindDescriptorSets(f);  // a new list does not inherit them
     const double acq0 = NowMs();
     int slot = dkQueueAcquireImage(queue_, swapchain_);
     t_acquire_ms_ += NowMs() - acq0;
@@ -1022,7 +1031,6 @@ class Deko3dCommandProcessor : public CommandProcessor {
         dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
       }
     }
-    if (f.ts_off != UINT32_MAX) dkCmdBufReportCounter(cmd, DkCounter_Timestamp, f.data.gpu + f.ts_off + 16);
 #ifndef CVHD_DK_GL
     RecordFrame(f, cmd, front);
 #endif
@@ -1143,6 +1151,11 @@ class Deko3dCommandProcessor : public CommandProcessor {
   }
 
  private:
+  void BindDescriptorSets(Frame& f) {
+    dkCmdBufBindImageDescriptorSet(f.cmdbuf, descriptors_.gpu + f.desc_offset, kMaxImageDescriptors);
+    dkCmdBufBindSamplerDescriptorSet(f.cmdbuf, descriptors_.gpu + sampler_desc_offset_, kSamplerCount);
+  }
+
   // The frame-rate mode, file sdmc:/switch/cvhd/fps (next to the shader dir), read at start and every 60 swaps, so it
   // switches during a run (the user's A/B needs no build): no file or "60" = every frame drawn, presented at the next
   // vblank; "30" = every frame drawn, presented every second vblank (the swapchain acquire paces the guest at 30 Hz);
@@ -1235,8 +1248,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       std::memset(f.data.cpu + f.ts_off, 0, 32);
       dkCmdBufReportCounter(f.cmdbuf, DkCounter_TimestampPipelineTop, f.data.gpu + f.ts_off);
     }
-    dkCmdBufBindImageDescriptorSet(f.cmdbuf, descriptors_.gpu + f.desc_offset, kMaxImageDescriptors);
-    dkCmdBufBindSamplerDescriptorSet(f.cmdbuf, descriptors_.gpu + sampler_desc_offset_, kSamplerCount);
+    BindDescriptorSets(f);
     bound_color_ = nullptr;
     bound_depth_ = nullptr;
     f.vs_uni = f.ps_uni = f.sys_uni = UINT32_MAX;
