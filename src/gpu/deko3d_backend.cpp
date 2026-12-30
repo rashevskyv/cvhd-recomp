@@ -108,7 +108,7 @@ namespace rex::graphics::deko {
 
 namespace {
 
-constexpr uint32_t kFrames = 2;
+constexpr uint32_t kFrames = 3;  // frames in flight = swapchain images; 3, so a late frame need not wait in acquire (TMNT)
 constexpr uint32_t kFrameDataBytes = 24u << 20;  // vertex, index and uniform data of one frame
 constexpr uint32_t kFrameCmdBytes = 4u << 20;
 // One frame's texture uploads. The first stage's backdrop layers are 4320x2432 RGBA8 textures (41 MB each): a
