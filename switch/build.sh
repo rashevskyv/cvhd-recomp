@@ -24,6 +24,10 @@ rsync -a --delete --exclude /out --exclude /game --exclude /game_tu --exclude /g
 [ -f "$SRC/generated/default/sources.cmake" ] || { echo "no codegen output: run the Linux build first"; exit 1; }
 
 python3 "$SRC/switch/sdk-edits.py" "$SDK"
+# Cheaper guest loads and stores, loop barriers (in generated/, again after every codegen run).
+# CVHD_KEEP_VOLATILE=ON: volatile loads as before, to compare. A .gcda from before this is stale (CVHD_PGO=use
+# stops with -Werror=coverage-mismatch): build with CVHD_PGO=gen, play, copy the new .gcda, then CVHD_PGO=use.
+python3 "$SRC/tools/nx_fast_codegen.py" "$SRC/generated"
 
 COUNT=$(git -c safe.directory="*" -C "$GIT_DIR" rev-list --count HEAD 2>/dev/null || echo 0)
 SHA=$(git -c safe.directory="*" -C "$GIT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
@@ -43,7 +47,7 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
     -DREXSDK_DIR="$SDK" -DNVK_SDK="$NVK_SDK" -DCVHD_VERSION="$VERSION" \
-    -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_ENABLE_PERF_COUNTERS=ON \
+    -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_ENABLE_PERF_COUNTERS=ON -DCVHD_KEEP_VOLATILE="${CVHD_KEEP_VOLATILE:-OFF}" \
     -DCVHD_PGO="${CVHD_PGO:-}" -DCVHD_PGO_DIR="$ROOT/gcda" >"$BUILD/configure.log" 2>&1 \
     || { tail -20 "$BUILD/configure.log"; exit 1; }
 # A failed build must not leave the previous NRO behind for deploy.sh.
