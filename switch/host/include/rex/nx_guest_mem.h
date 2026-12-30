@@ -1,5 +1,5 @@
 // Cheaper guest loads and stores in the generated code (Switch). tools/nx_fast_codegen.py includes this file at the end
-// of the memory macros of every generated *_pch.h and puts REX_LOOP_BARRIER() at every guest loop header.
+// of the memory macros of every generated *_pch.h and puts REX_LOOP_BARRIER() at every guest loop that loads.
 // From the TMNT port (branch tmnt-perf: 6113faf, 3a55729, 1207061). Same host addresses and dirty marks as the macros
 // it replaces, with two changes:
 //  - a predicted branch on the top four address bits replaces the fold table load. An access through r1 (the guest
