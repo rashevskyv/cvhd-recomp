@@ -331,8 +331,24 @@ both runs gave the same. No audio underrun, no dropped frame, no crash. `busy` a
 | **P1 `eb3c379`** | 0 | **56.4 / 56.2** | 92.2 / 91.7 | 6.63 / 6.50 | 0.20 |
 | P1 | 2 | **46.2 / 46.1** | 69.4 / 69.1 | 6.62 / 6.57 | 0.21 |
 | P1 | 5 | 59.8 | 98.6 / 99.1 | 5.68 | 0.17 |
+| **P1b `8184c93`** | 0 | **59.7 / 59.0** | 98.7 / 98.3 | 6.44 / 6.62 | 0.18 / 0.20 |
+| P1b | 2 | **50.1 / 50.4** | 79.4 / 80.1 | 6.68 | 0.22 / 0.21 |
+| P1b | 5 | 59.9 | 99.0 / 99.2 | 5.63 | 0.16 |
 
-P1 passes its gate. 60 fps is **not** reached on levels 0 and 2.
+P1 passes its gate. P1b passes its gate: no broken sprite in the screenshots, no crash. In the P1b series P1 ran again
+and gave 56.9 / 56.6, 45.9 / 46.2 and 59.9 / 59.8 fps. **60 fps is not reached on level 2** (level 0 is near it).
+
+W (mean `sum` of the `busy/frame` lines in the counted part), mean of two runs:
+
+| | level 0 | level 2 | level 5 |
+|---|---|---|---|
+| P1: frame ms / W core-ms | 17.6 / 48.8 | 21.7 / 60.5 | 16.7 / 43.4 |
+| P1b: frame ms / W core-ms | 16.9 / 46.1 | 19.9 / 55.5 | 16.7 / 40.2 |
+| of W, P1b: GPU thread / main / four job workers / small threads | 6.5 / 1.8 / 25.0 / 12.9 | 6.7 / 2.0 / 34.0 / 12.8 | 5.6 / 1.7 / 21.9 / 11.0 |
+
+The packer change took its W from the small threads (17.4 to 12.8 on level 2). On level 2, 4.7 core-ms less gave a
+frame 1.8 ms shorter (0.38 ms for 1 core-ms). Level 2 still needs 3.2 ms: about 8.5 core-ms at that rate, and more to
+keep 97 % of the frames under 16.7 ms.
 
 ### 4.2 What P0 showed
 
