@@ -2212,3 +2212,49 @@ nx_must('src/graphics/command_processor.cpp', _loop,
         '  if (!write_one_reg) {' + NL + '    WriteRegisterRangeFromRing(reader, base_index, count);' + NL +
         '    return true;' + NL + '  }' + NL + _loop)
 print('changed (42):', *changed, sep=NL + '  ')
+
+# --- 43. No FPU flush-mode switches, Switch 1 (docs/60fps-hypotheses.md H13). The generated code sets FZ for vector float
+# work and clears it for scalar work, an mrs + msr each time: 3.8-4.3 core-ms a frame. Now the flush bits in FPCR stay 0
+# and only the cached ctx.fpscr.csr changes. rex_nx_fpcr_flush (switch_nx.cpp, file sdmc:/switch/cvhd/fpcr) restores the
+# SDK's rule. For the PGO data: two volatile asm a switch, as before, no C if, and no line of context.h moves. ----------
+_fpscr_end = '#error "Missing implementation for FPSCR."' + NL + '#endif' + NL
+nx_must('include/rex/platform/fpscr.h', _fpscr_end, _fpscr_end + r'''
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+// switch_nx.cpp. The flush bits that may reach FPCR: 0 = none, FlushMask = the SDK's rule. Set before the first guest
+// thread starts and never changed after it.
+extern "C" __attribute__((visibility("hidden"))) u32 rex_nx_fpcr_flush;
+
+// `cached` is the guest's mode. The flush bits of the host register count only under the SDK's rule.
+inline u32 readGuestCsr(u32 cached) noexcept {
+  const u32 hidden = u32(FPSCRPlatform::FlushMask) & ~rex_nx_fpcr_flush;
+  return (FPSCRPlatform::getcsr() & ~hidden) | (cached & hidden);
+}
+inline void writeGuestCsr(u32 csr) noexcept {
+  FPSCRPlatform::setcsr(csr & ~(u32(FPSCRPlatform::FlushMask) & ~rex_nx_fpcr_flush));
+}
+// The flush switches: the test is inside the asm, so GCC sees the same statements and blocks as before.
+inline u32 readForFlush(u32 cached) noexcept {
+  u64 v = cached;
+  __asm__ __inline__ __volatile__("cbz %w1, 1f\n\tmrs %0, fpcr\n1:" : "+r"(v) : "r"(rex_nx_fpcr_flush));
+  return u32(v);
+}
+inline void writeForFlush(u32 csr) noexcept {
+  __asm__ __inline__ __volatile__("cbz %w1, 1f\n\tmsr fpcr, %0\n1:" : : "r"(u64(csr)), "r"(rex_nx_fpcr_flush));
+}
+#else
+inline u32 readGuestCsr(u32) noexcept { return FPSCRPlatform::getcsr(); }
+inline void writeGuestCsr(u32 csr) noexcept { FPSCRPlatform::setcsr(csr); }
+inline u32 readForFlush(u32) noexcept { return FPSCRPlatform::getcsr(); }
+inline void writeForFlush(u32 csr) noexcept { FPSCRPlatform::setcsr(csr); }
+#endif
+''')
+_ctx = 'include/rex/ppc/context.h'
+nx_must(_ctx, 'uint32_t getcsr() noexcept { return Platform::getcsr(); }',
+        'uint32_t getcsr() noexcept { return platform::readGuestCsr(csr); }')
+nx_must(_ctx, 'void setcsr(uint32_t csr) noexcept { Platform::setcsr(csr); }',
+        'void setcsr(uint32_t csr) noexcept { platform::writeGuestCsr(csr); }')
+for _name, _op in (('enable', '| FlushMask'), ('disable', '& ~FlushMask')):
+    _head = '  inline void ' + _name + 'FlushModeUnconditional() noexcept {' + NL
+    nx_must(_ctx, _head + '    csr = getcsr() ' + _op + ';' + NL + '    setcsr(csr);' + NL,
+            _head + '    csr = platform::readForFlush(csr) ' + _op + ';' + NL + '    platform::writeForFlush(csr);' + NL)
+print('changed (43):', *changed, sep=NL + '  ')

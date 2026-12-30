@@ -62,6 +62,11 @@ volatile unsigned long long rex_nx_wait_spin_ns = 30000, rex_nx_wait_spin_hits =
 // Guest critical sections (Switch 1, rex/nx_cs.h): spin microseconds before the futex sleep, -1 = the SDK's event
 // path. File sdmc:/switch/cvhd/cslock_us, read once in userAppInit: two protocols must never meet on one lock word.
 volatile int rex_nx_cs_spin_us = 10;
+#ifndef __SWITCH2__
+// The FPU flush bits that may reach FPCR (sdk-edits.py 43): 0 = the guest's mode switches leave FPCR alone. File
+// sdmc:/switch/cvhd/fpcr = the SDK's rule. Set once in userAppInit, before the first guest thread.
+uint32_t rex_nx_fpcr_flush = 0;
+#endif
 // The wait profile (threading_switch.cpp: two global mutexes on every wait and signal) and the PC sampler (it
 // pauses the busy threads 100 times a second): only with the file sdmc:/switch/cvhd/prof (the sampler alone: sample).
 volatile int rex_nx_waitprof = 0;
@@ -866,6 +871,8 @@ extern "C" void userAppInit(void) {
     }
     std::printf("[nx] guest critical sections: %s, spin %d us (sdmc:/switch/cvhd/cslock_us, -1 = the SDK's events)\n",
                 rex_nx_cs_spin_us < 0 ? "SDK events (hand-off)" : "futex", rex_nx_cs_spin_us);
+    if (access("sdmc:/switch/cvhd/fpcr", F_OK) == 0) rex_nx_fpcr_flush = (1u << 24) | (1u << 19);  // FZ, FZ16
+    std::printf("[nx] FPCR flush switches: %s\n", rex_nx_fpcr_flush ? "on (sdmc:/switch/cvhd/fpcr)" : "off");
 #endif
     std::printf("[nx] recursive mutexes: %s (sdmc:/switch/cvhd/nospin restores libnx's)\n", rm_spin ? "spin then 20 us sleeps" : "libnx kernel hand-off");
     pinning = access("sdmc:/switch/cvhd/nopin", F_OK) != 0;

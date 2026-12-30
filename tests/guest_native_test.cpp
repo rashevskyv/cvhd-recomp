@@ -20,6 +20,7 @@
 extern "C" {
 volatile uint8_t rex_nx_dirty[0x20000];
 volatile uint8_t rex_nx_dirty_coarse[0x200];
+uint32_t rex_nx_fpcr_flush;  // sdk-edits.py 43: 0 = no FPU flush switches
 }
 #endif
 
@@ -144,19 +145,34 @@ static void forgive_nans(uint8_t* got, const uint8_t* want, size_t size, bool gu
   }
 }
 
+#if defined(__SWITCH__) && defined(__aarch64__)
+#define HAS_RULES  // the two FPU flush rules of sdk-edits.py 43: FlushMask = the SDK's, 0 = no switches
+using Platform = rex::platform::FPSCRPlatform;
+constexpr uint32_t kFz = 1u << 24;  // FZ16 (bit 19) does not exist on the Cortex-A57
+static uint64_t read_fpsr() {
+  uint64_t v;
+  asm volatile("mrs %0, fpsr" : "=r"(v));
+  return v;
+}
+static void clear_fpsr() { asm volatile("msr fpsr, xzr"); }
+#endif
+
+// fn from the start state; either flush mode on entry
+static void run_once(Fn fn, PPCContext& ctx, int iteration) {
+  std::memcpy(arena, start, kSize);
+  std::memcpy(&ctx, &in, sizeof(PPCContext));
+  ctx.fpscr.disableFlushModeUnconditional();
+  if (iteration & 1) ctx.fpscr.enableFlushModeUnconditional();
+#ifdef HAS_RULES
+  clear_fpsr();
+#endif
+  fn(ctx, arena - kBase);
+}
+
 static void compare(const char* name, Fn orig, Fn native, int iteration) {
-  uint8_t* base = arena - kBase;
-  std::memcpy(arena, start, kSize);
-  std::memcpy(&ca, &in, sizeof(PPCContext));
-  ca.fpscr.disableFlushModeUnconditional();
-  if (iteration & 1) ca.fpscr.enableFlushModeUnconditional();  // either mode on entry
-  orig(ca, base);
+  run_once(orig, ca, iteration);
   std::memcpy(after, arena, kSize);
-  std::memcpy(arena, start, kSize);
-  std::memcpy(&cb, &in, sizeof(PPCContext));
-  cb.fpscr.disableFlushModeUnconditional();
-  if (iteration & 1) cb.fpscr.enableFlushModeUnconditional();
-  native(cb, base);
+  run_once(native, cb, iteration);
   bool forgiven = false;
 #ifndef STRICT
   forgive_nans(arena, after, kSize, true, &forgiven);
@@ -186,6 +202,77 @@ static void compare(const char* name, Fn orig, Fn native, int iteration) {
   }
 }
 
+static void fail(const char* what, const char* name, int iteration) {
+  if (failures++ < 10) print("FAIL "), print(what), print(" "), print(name), print(" case "), print_num(iteration), print("\n");
+}
+
+#ifdef HAS_RULES
+static int clean_cases, denorm_cases, denorm_differ;
+
+static void set_rule(uint32_t flush) {
+  rex_nx_fpcr_flush = flush;
+  Platform::setcsr(Platform::getcsr() & ~uint32_t(Platform::FlushMask));  // no FZ left from the run before
+}
+
+// The new rule against the SDK's, the same machine code twice: byte-equal whenever no operation met a denormal.
+static void compare_rules(const char* name, Fn fn, int iteration) {
+  set_rule(Platform::FlushMask);
+  run_once(fn, ca, iteration);
+  const uint64_t flags = read_fpsr();
+  if (bool(Platform::getcsr() & kFz) != bool(ca.fpscr.csr & kFz)) fail("FZ under the SDK's rule", name, iteration);
+  std::memcpy(after, arena, kSize);
+  set_rule(0);
+  run_once(fn, cb, iteration);
+  if (Platform::getcsr() & kFz) fail("FZ under the new rule", name, iteration);
+  const bool differ = std::memcmp(arena, after, kSize) != 0 || std::memcmp(&ca, &cb, sizeof(PPCContext)) != 0;
+  if (flags & 0x88) {  // IDC (input denormal) or UFC (underflow): the rules may differ
+    denorm_cases++, denorm_differ += differ;
+  } else {
+    clean_cases++;
+    if (differ) fail("rules differ without a denormal,", name, iteration);
+  }
+}
+
+static void check_rules_setup() {
+  // the flags that split the cases must work here
+  volatile float tiny = 1e-40f, small = 1e-20f, one = 1.0f, r;
+  set_rule(0);
+  Platform::setcsr(Platform::getcsr() | kFz);
+  clear_fpsr();
+  r = tiny * one;
+  const bool idc = read_fpsr() & 0x80;
+  clear_fpsr();
+  r = small * small;
+  const bool ufc = read_fpsr() & 0x08;
+  if (!idc || !ufc) fail("flush flags", "probe", 0);
+  // a rounding mode still reaches FPCR (mtfsf)
+  set_rule(0);
+  ca.fpscr = PPCContext{}.fpscr;
+  ca.fpscr.loadFromHost();
+  ca.fpscr.enableFlushModeUnconditional();
+  ca.fpscr.storeFromGuest(1);
+  const uint32_t fpcr = Platform::getcsr();
+  if ((fpcr & Platform::RoundMaskVal) != Platform::GuestToHost[1] || (fpcr & kFz) ||
+      (ca.fpscr.csr & Platform::FlushMask) != Platform::FlushMask || ca.fpscr.loadFromHost() != 1)
+    fail("rounding", "storeFromGuest", 1);
+  ca.fpscr.storeFromGuest(0);
+}
+#endif
+
+// native == generated under each rule; new rule == SDK rule for both
+static void check(const char* name, Fn orig, Fn native, int iteration) {
+#ifdef HAS_RULES
+  set_rule(Platform::FlushMask);
+  compare(name, orig, native, iteration);
+  set_rule(0);
+  compare(name, orig, native, iteration);
+  compare_rules(name, orig, iteration);
+  compare_rules(name, native, iteration);
+#else
+  compare(name, orig, native, iteration);
+#endif
+}
+
 static void reset() {
   uint32_t* words = reinterpret_cast<uint32_t*>(&in);
   for (size_t i = 0; i < sizeof(PPCContext) / 4; i++) words[i] = rnd();
@@ -198,6 +285,9 @@ static void reset() {
 static int run() {
   static const uint32_t half[4] = {0x3F000000, 0x3F000000, 0x3F000000, 0x3F000000};
   for (uint32_t i = 0; i < kSize; i++) start[i] = uint8_t(rnd());
+#ifdef HAS_RULES
+  check_rules_setup();
+#endif
 
   for (int it = 0; it < 400000; it++) {
     reset();
@@ -205,10 +295,10 @@ static int run() {
     for (int i = 0; i < 4; i++) put(start, kConst + 4 * i, it & 2 ? rnd_float() : half[i]);
     // vec2 add; the two-corner box with its output over an input in some cases; point in box
     in.r3.u64 = kBox + 4 * (rnd() % 12), in.r4.u64 = kBox + 4 * (rnd() % 12), in.r5.u64 = kBox + 4 * (rnd() % 12);
-    compare("824D3CB8", orig_824D3CB8, sub_824D3CB8, it);
-    compare("825FF700", orig_825FF700, sub_825FF700, it);
+    check("824D3CB8", orig_824D3CB8, sub_824D3CB8, it);
+    check("825FF700", orig_825FF700, sub_825FF700, it);
     in.r3.u64 = kBox + 4 * (rnd() % 12), in.r4.u64 = kBox + 4 * (rnd() % 12);
-    compare("825FFA78", orig_825FFA78, sub_825FFA78, it);
+    check("825FFA78", orig_825FFA78, sub_825FFA78, it);
   }
 
   for (int it = 0; it < 6000; it++) {
@@ -229,12 +319,17 @@ static int run() {
     put(start, kObj + 404, 0), put(start, kObj + 416, count), put(start, kObj + 424, src);
     in.r3.u64 = kObj, in.r4.u64 = kObj, in.r5.u64 = kOut;
     g_mark_at = g_mark_len = 0;
-    compare("8261B130", orig_8261B130, sub_8261B130, it);
+    check("8261B130", orig_8261B130, sub_8261B130, it);
     const bool packs = g_ok && count && (src & 3) == 0;  // else: nothing written, or the recompiled body
     if (g_mark_len != (packs ? count * 20 : 0) || (packs && g_mark_at != (g_dst & ~3u))) {
       if (failures++ < 10) print("FAIL dirty mark, case "), print_num(it), print("\n");
     }
   }
+#ifdef HAS_RULES
+  if (!clean_cases || !denorm_cases) fail("empty group", "rules", 0);
+  print("rules: equal without denormals "), print_num(clean_cases), print(", with denormals "), print_num(denorm_cases);
+  print(" of which different "), print_num(denorm_differ), print("\n");
+#endif
   print("failures: "), print_num(failures), print(", NaN-payload-only cases: "), print_num(nan_cases), print("\n");
   return failures != 0;
 }
