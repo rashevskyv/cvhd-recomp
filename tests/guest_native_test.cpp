@@ -20,8 +20,14 @@
 extern "C" {
 volatile uint8_t rex_nx_dirty[0x20000];
 volatile uint8_t rex_nx_dirty_coarse[0x200];
-uint32_t rex_nx_fpcr_flush;  // sdk-edits.py 43: 0 = no FPU flush switches
 }
+// sdk-edits.py 43: 0 = no FPU flush switches. Defined in the namespace where the SDK header declares it: with a second
+// declaration at global scope GCC takes them for two objects and reads the old value after a write.
+namespace rex::platform {
+extern "C" {
+uint32_t rex_nx_fpcr_flush;
+}
+}  // namespace rex::platform
 #endif
 
 // a small window over the constants the bodies read, the data and the stack
@@ -145,7 +151,7 @@ static void forgive_nans(uint8_t* got, const uint8_t* want, size_t size, bool gu
   }
 }
 
-#if defined(__SWITCH__) && defined(__aarch64__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__) && defined(__aarch64__)
 #define HAS_RULES  // the two FPU flush rules of sdk-edits.py 43: FlushMask = the SDK's, 0 = no switches
 using Platform = rex::platform::FPSCRPlatform;
 constexpr uint32_t kFz = 1u << 24;  // FZ16 (bit 19) does not exist on the Cortex-A57
@@ -210,7 +216,7 @@ static void fail(const char* what, const char* name, int iteration) {
 static int clean_cases, denorm_cases, denorm_differ;
 
 static void set_rule(uint32_t flush) {
-  rex_nx_fpcr_flush = flush;
+  rex::platform::rex_nx_fpcr_flush = flush;
   Platform::setcsr(Platform::getcsr() & ~uint32_t(Platform::FlushMask));  // no FZ left from the run before
 }
 
@@ -245,17 +251,30 @@ static void check_rules_setup() {
   r = small * small;
   const bool ufc = read_fpsr() & 0x08;
   if (!idc || !ufc) fail("flush flags", "probe", 0);
-  // a rounding mode still reaches FPCR (mtfsf)
+  // under both rules a rounding mode still reaches FPCR (mtfsf, context restore); FZ only under the SDK's rule
+  for (uint32_t rule : {uint32_t(Platform::FlushMask), 0u}) {
+    const auto expect = [rule](const char* what) {
+      const uint32_t fpcr = Platform::getcsr();
+      if ((fpcr & Platform::RoundMaskVal) != Platform::GuestToHost[1] || bool(fpcr & kFz) != bool(rule) ||
+          !(ca.fpscr.csr & kFz) || ca.fpscr.loadFromHost() != 1)
+        fail("rounding", what, rule != 0);
+      ca.fpscr.storeFromGuest(0);
+    };
+    set_rule(rule);
+    ca.fpscr = PPCContext{}.fpscr;
+    ca.fpscr.loadFromHost();
+    ca.fpscr.enableFlushModeUnconditional();
+    ca.fpscr.storeFromGuest(1);
+    expect("storeFromGuest");
+    ca.fpscr.restoreGuestBits(uint32_t(Platform::FlushMask) | uint32_t(Platform::GuestToHost[1]));
+    expect("restoreGuestBits");
+  }
+  // InitHost (XThread::Execute) leaves no FZ that the host had
   set_rule(0);
+  Platform::setcsr(Platform::getcsr() | kFz);
   ca.fpscr = PPCContext{}.fpscr;
-  ca.fpscr.loadFromHost();
-  ca.fpscr.enableFlushModeUnconditional();
-  ca.fpscr.storeFromGuest(1);
-  const uint32_t fpcr = Platform::getcsr();
-  if ((fpcr & Platform::RoundMaskVal) != Platform::GuestToHost[1] || (fpcr & kFz) ||
-      (ca.fpscr.csr & Platform::FlushMask) != Platform::FlushMask || ca.fpscr.loadFromHost() != 1)
-    fail("rounding", "storeFromGuest", 1);
-  ca.fpscr.storeFromGuest(0);
+  ca.fpscr.InitHost();
+  if (Platform::getcsr() & kFz) fail("FZ after", "InitHost", 0);
 }
 #endif
 
@@ -326,7 +345,7 @@ static int run() {
     }
   }
 #ifdef HAS_RULES
-  if (!clean_cases || !denorm_cases) fail("empty group", "rules", 0);
+  if (!clean_cases || !denorm_cases || !denorm_differ) fail("empty group", "rules", 0);  // the switch must do something
   print("rules: equal without denormals "), print_num(clean_cases), print(", with denormals "), print_num(denorm_cases);
   print(" of which different "), print_num(denorm_differ), print("\n");
 #endif

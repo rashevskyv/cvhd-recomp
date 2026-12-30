@@ -251,6 +251,10 @@ thread clears a coarse byte while a guest thread marks the fine bytes of that re
 P1b, not reproduced. The one range mark of the packer makes such a hit cost a whole buffer instead of its last page.
 If Switch 2 shows old vertices, fix it there (rescan recent regions, as deko3d does), not in the packer.
 
+SDK bug on ARM, old, found by the review of H13: `FPSCRRegister::HostToGuest` (`rex/ppc/context.h`) has the x86 order,
+so `mffs` returns rounding modes 2 and 3 swapped. Guest code that saves the mode and writes it back gets the opposite
+direction. 11 guest functions use `mtfsf`. Fix it apart from a speed package: a table per platform, and test modes 0-3.
+
 ### Corrected claims
 
 - `sub_825BF680` (2.4-2.8 ms, serial) is probably **not** mainly a memory copy. It looks like serial virtual calls
