@@ -25,19 +25,28 @@ C already removed it, so do not look for it again.
 - TMNT's 60 fps was measured at CPU 1785 / GPU 768 / memory 1600: its `raise_clocks()` also runs beside sys-clk.
   CVHD returns early when sys-clk runs (`switch/host/switch_nx.cpp:133`). It is not proof for 1020 MHz.
 
-### 1.2 The budget: total CPU work, not one slow thread
+### 1.2 The budget: total CPU work plus a serial part
 
-Three cores give 3 x 16.67 = 50 core-ms a frame. Frame time is about W/3 plus a part of the serial path.
-W must fall to about 45-47 core-ms.
+Three cores share all threads. Measured in the `busy/frame` lines (two runs per level; W = sum of the threads the line
+shows; one or two threads print "no waits seen" and are not in W):
 
-| busy core-ms a frame | level 0 | level 2 | level 5 |
+| | level 0 | level 2 | level 5 |
 |---|---|---|---|
-| build B, measured | 52.4 | 59.7 | 47.5 |
-| build C, estimate | 50.4 | 57.7 | 45.5 |
-| **must go** | **4-5** | **11-13** | about 0 |
+| B: frame ms / W core-ms | 21.1 / 50.6 | 24.2 / 58.1 | 17.5 / 43.5 |
+| **C: frame ms / W core-ms** | **19.6 / 47.5** | **22.3 / 56.3** | **17.3 / 41.0** |
+| C: W/3 | 15.8 | 18.8 | 13.7 |
+| C: frame minus W/3 (serial part) | 3.8 | 3.6 | 3.6 (includes the wait for vsync) |
 
-Parts (B): GPU Commands 12.0 / 12.2 / 9.6; four big workers 7-10 each; six small threads 2.5-3.7 each (14 together,
-**never sampled**); Main 2. About 10 ms of the level-2 frame is a serial path on one thread.
+- Level 5 is the anchor: it holds 60 (p95 17.3 ms) with W = 41.
+- **Target: W about 40 with the serial part as it is now.** (16.67 - 3.6) x 3 = 39.
+- **To remove: 7-8 core-ms on level 0, about 16 on level 2.** Or shorten the serial part: 1 ms there is worth 3 core-ms.
+- C, by thread: GPU Commands 8.5 / 8.7 / 7.2; big workers 6.5 / 8.5 / 5.7 each; small threads about 2-3 each, **never
+  sampled**; Main 2.
+- Frames are locked to vsync: a frame of 17 ms costs 33 ms. Judge by p95 and the share under 16.7 ms, not by the mean.
+  C today: 77-81 % on level 0, 59-60 % on level 2, 97 % on level 5.
+
+The serial part (trace of B, wall ms, levels 0 / 2): threads A-D 4.2 / 4.6; end of A-D to the first job **4.1 / 3.6**;
+job phase 13.9 / 16.7, of it `sub_825BF680` alone 2.8 / 2.5; end 0.3.
 
 ### 1.3 What the workers do (measured, B, gameplay only, sum of the four big workers, includes preempted time)
 
@@ -58,9 +67,9 @@ Multiply by about 0.84 to get CPU time (35.8 ms of samples = 29.9 ms of CPU on l
 
 | level | busy | draws + resolves | sync | tex | state | vtx | **uni** | rest: packet decoding |
 |---|---|---|---|---|---|---|---|---|
-| 0 | 9.0 | 5.94 | 1.12 | 1.91 | 0.41 | 0.42 | **1.74** | about 3 |
-| 2 | 9.8 | 5.97 | 1.23 | 1.50 | 0.43 | 0.48 | **1.96** | about 3.8 |
-| 5 | 7.6 | 4.85 | 0.88 | 1.48 | 0.34 | 0.40 | **1.42** | about 2.8 |
+| 0 | 8.5 | 5.94 | 1.12 | 1.91 | 0.41 | 0.42 | **1.74** | 2.6 |
+| 2 | 8.7 | 5.97 | 1.23 | 1.50 | 0.43 | 0.48 | **1.96** | 2.7 |
+| 5 | 7.2 | 4.85 | 0.88 | 1.48 | 0.34 | 0.40 | **1.42** | 2.4 |
 
 The vertex constants are uploaded at every draw (447 / 503 uploads a frame), the pixel constants at 80-85 % of them.
 
@@ -77,6 +86,7 @@ Gains are core-ms a frame, level 0 / level 2.
 
 | # | change | gain | evidence | risk |
 |---|---|---|---|---|
+| H0 | shorten the serial part | 1 ms = 3 core-ms | measured spans (B), cause open | medium |
 | H1 | native box list scan | -5 / -1.7 | measured cost, estimate gain | medium: gameplay |
 | H2 | constant upload: run list per shader | -1 / -1 | measured phase, static loop | low |
 | H3 | type-0 packets in bulk | -1...-2 both | measured pages (B), static | low |
@@ -90,10 +100,19 @@ Gains are core-ms a frame, level 0 / level 2.
 | H11 | do not draw off-screen sprites | unknown | counted, no share known | high: gameplay if done wrong |
 | H12 | small items | -0.3...-0.8 each | mixed | low |
 
-H1-H4 bring level 0 to about 42-43. Level 2 needs H1-H7: 57.7 - 1.7 - 1 - 1.5 - 0.6 - 5 - 2 - 2 = about 44.
-That is inside the target with no large reserve, so H8/H9 are the reserve.
+**Sum against the target of about 40.** Level 0: 47.5 - 5 - 1 - 1.5 - 0.6 = 39.4 with H1-H4, about 36 with H5: reachable.
+Level 2: 56.3 - 1.7 - 1 - 1.5 - 0.6 - 5.5 - 2 - 2 = **42 with H1-H7: still about 2 short.** Level 2 therefore needs H0,
+or H8/H9, on top. These are middle values of estimates, not promises.
 
-### H1. Native box list scan (first, largest certain item)
+### H0. The serial part
+
+Two spans have almost no parallel work: "end of A-D to first job" (3.6-4.1 ms) and `sub_825BF680` (2.5-2.8 ms, serial virtual
+calls vtbl+8, +16, +20). It is **not known** which thread works in the first span and on what: it can be Main, the
+submit thread (`sub_826268F0` -> `sub_826252B0`, 283 k instructions a frame) or a plain wait. P0 must answer this first. Then:
+start the job phase earlier when nothing depends on the span, or split the largest draw list of A-D
+(-1.2...-1.5 ms, estimate). The next frame's guest work may not overlap the translation before its data sharing is checked.
+
+### H1. Native box list scan (largest certain item)
 
 Chain: `sub_823C3F30` -> `sub_823C3FB8` (two calls) -> `sub_823C4410` for each item -> for type 1 (99 %)
 `sub_825FF700` + `sub_825FFA78`, which call `sub_824D3CB8`.
@@ -109,11 +128,13 @@ Chain: `sub_823C3F30` -> `sub_823C3FB8` (two calls) -> `sub_823C4410` for each i
   Set FPCR once. Keep the rounding order and the compare form ("not greater", so NaN behaves the same).
 - Then rewrite the three shared natives without stack traffic. They have 284, 11 and 8 callers.
 
-**Contract trap (static, checked over 889 call sites).** The game was linked with cross-function optimisation.
-114 sites read volatile registers (f1, f7, f8, f10, f11, r4...) after `sub_824D3CB8`; `sub_82600008` reads r4 after
-`sub_825FFA78`. A native must not touch a register that the original leaves alone, and must still set every register that
-the original sets and a caller reads. For `sub_823C3F30` / `sub_823C3FB8` / `sub_823C4410` no such read was found,
-but the check stops at the first branch. Repeat it over the control flow before the contract is reduced.
+**Contract trap (static).** The game was linked with cross-function optimisation: 114 call sites read volatile registers
+(f1, f7, f8, f10, r4...) after `sub_824D3CB8`, and `sub_82600008` reads r4 after `sub_825FFA78`. In our build only
+the registers that stay in `ctx` can cross a call: r1, r3-r10, r13, f1-f13, v1-v13 (the others are locals).
+So a native must leave alone each of these that the original leaves alone, and must set each one that the original sets and
+a caller reads. For `sub_823C3F30` / `sub_823C3FB8` / `sub_823C4410` no such read was found, but the check was a
+straight-line scan of r4-r12 and f0-f13 up to the first branch. **Not covered:** v registers and code after a branch.
+Repeat it over the control flow before the contract is reduced.
 
 ### H2. Constant upload: the 257-step bit loop
 
@@ -131,8 +152,8 @@ for each register. The three pages cost up to 3 ms a frame in B (loop 1.0, base 
 
 - Do: `if (!write_one_reg) { WriteRegisterRangeFromRing(reader, base_index, count); return true; }`.
 - Extend the deko fast path in `WriteRegistersFromMem`: any range without a special register is a plain swap-copy.
-  Special = SCRATCH_REG0-7, COHER_STATUS_HOST and the DC_LUT registers (the cases of the switch at :430), and any index
-  at or above `kRegisterCount`. Keep the constant dirty marks.
+  Special (full list of the function, :420-548) = SCRATCH_REG0-7, COHER_STATUS_HOST, DC_LUT_RW_INDEX, DC_LUT_SEQ_COLOR,
+  DC_LUT_PWL_DATA, DC_LUT_30_COLOR, and any index at or above `kRegisterCount`. Keep the constant dirty marks.
 - Unknown: the share of packets with count 1. Count it once in the log; if most are single, make the one-register path
   non-virtual with the same "special" test.
 
@@ -199,12 +220,18 @@ top. Do: log the callers once, then start the scan at a hint that a free moves b
 
 `VectorMaskL` table as an aligned constant (0.3-0.5, guess); time-base reads, 6 per job (0.3-0.9, measured upper bound);
 `dcbt` as prefetch; the "splat" pattern in codegen (0.4-0.5, estimate); direct `IssueDraw` past `TraceCommandProcessor`
-(0.3-0.4, measured page); split the largest draw list of threads A-D (-1.2...-1.5 ms of the serial path, estimate).
+(0.3-0.4, measured page).
 
 ### Rejected, do not try again
 
 Higher priority for threads A-D (lost 3-4 fps), third swapchain image (no change), pinned workers, draw merging,
 frame generation, half-rate object updates, cache in front of `new`/`delete` (too little in gameplay for its risk).
+
+### Looked at, no package
+
+Host critical sections cost 0.75 / 1.3 ms, but `nx_cs.h` already has the short path (one compare-and-swap in, one exchange
+out). The way down is fewer locks: about 1600 `new`/`delete` pairs a frame take them, for example one per sprite in
+`sub_82472478` (296 a frame). Look at it again only if level 2 stays short after H7.
 
 ### Corrected claims
 
@@ -214,21 +241,26 @@ frame generation, half-rate object updates, cache in front of `new`/`delete` (to
 
 ## 3. Brief for Sonnet
 
-**Goal.** Levels 0, 2 and 5: at least 97 % of the frames at or under 17 ms, average 59.5 fps or more, with CPU 1020 and GPU 307.
+**Goal.** Levels 0, 2 and 5: at least 97 % of the frames at or under 16.7 ms in the bench report, p95 at or under 17.4 ms, with CPU 1020 and GPU 307.
+(Level 5 in build C is almost there: 96.6-96.7 %, p95 17.3 ms.)
 
 **Place.** Worktree `D:\git\dev\renut-wt\cvhd-codegen`, branch `codegen` (its paths match the PGO data on the board). First
 bring local main in, so that this file is there. Build: `bcb env CVHD_PGO=use bash switch/build.sh`.
 SDK changes go only through `switch/sdk-edits.py`.
+The generated code with the PPC listing in comments is only on the board: `ssh bc250`,
+`~/ports/cvhd-recomp@cvhd-codegen/src/generated/default/*.cpp` (`DEFINE_REX_FUNC(sub_XXXXXXXX)`); the patched SDK is in
+`~/ports/cvhd-recomp@cvhd-codegen/rexglue-sdk`. Never copy the generated code into the repository.
 
 **Packages.** One package = one commit = one NRO. Do not mix them: a mixed result cannot be read.
 
 | package | content | gate before the next one |
 |---|---|---|
-| P0 | sampler covers the six small threads (A-D, C77, CC7); log counters: type-0 count-1 share, `AllocRange` callers, off-screen sprites | one run on levels 0 and 2 |
-| P1 | H2 + H3 | `uni` under 0.9 ms, GPU Commands busy down by 1.5 ms or more, same picture |
-| P2 | H1 | level 0 up by 4 fps or more, native test passes |
+| P0 | sampler covers the six small threads (A-D, C77, CC7); log counters: type-0 count-1 share, `AllocRange` callers, off-screen sprites; which thread runs between the end of A-D and the first job, and on what | one run on levels 0 and 2 |
+| P1 | H2 + H3 | `uni` under 0.9 ms, GPU Commands busy down by 1.5 ms or more, frame time not worse, same picture |
+| P2 | H1 | level 0: W down by 4 or more and the share under 16.7 ms up; native test passes |
 | P3 | H5 + new PGO cycle | boots, all three levels, exit to HOME works, fps up on level 2 |
-| P4 | H6, then H7 | level 2 |
+| P4 | H6, then H7 | W on level 2 down by 3 or more |
+| P4b | H0, by the answer from P0 | serial part down by 1 ms or more |
 | P5 | H4, H10 | no picture bugs in portraits and menus |
 | P6 | H8, H9 | only when 60 is not reached |
 | P7 | H11 | only when P0 shows 20 % or more |
@@ -239,9 +271,8 @@ P1 is before P2 because it is small and cannot change gameplay. After P2 and P3,
 
 1. Every sampled number here is from build B. Read each function in the current code before you change it.
 2. `tests/guest_native_test.py` compares all guest memory and the whole register context today. For the new natives, change it to:
-   same guest memory **except the stack below the caller's r1**, same r3, same non-volatile registers, and same value for each
-   volatile register that any caller can read (check over the control flow, see the trap in H1). Without this change the
-   test forces the slow form again.
+   same guest memory **except the stack below the caller's r1**, same r3, and same value for each register that can cross a
+   call (the list in H1) and that a caller can read. Without this change the test forces the slow form again.
 3. `edit()` in `sdk-edits.py` prints a warning and goes on when it does not find its anchor. The build of C printed 11 such
    warnings, 6 of them for `pch_h.inja`. Later edits rewrite the same places, so they can be harmless. For P1 and P3 run it on a
    fresh SDK checkout with `STRICT=1`, or show each new edit in the ELF.
