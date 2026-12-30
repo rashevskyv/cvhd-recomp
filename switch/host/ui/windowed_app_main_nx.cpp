@@ -28,7 +28,35 @@ void step(const char* what) {
   std::printf("[nx] %s\n", what);
   std::fflush(stdout);
 }
+
+// The bench run's user folder with a fresh copy of the player's save, so the run cannot touch the save. No save yet: the
+// game makes its own there. The DLC stays out (the bench plays the six stages of the game itself).
+constexpr const char* kBenchUser = "sdmc:/switch/cvhd/bench_user";
+void bench_copy_save() {
+  for (const char* file : {"/B13EBABEBABEBABE/58410A7A/00000001/dchd_savedata/savedata.dat",
+                           "/B13EBABEBABEBABE/58410A7A/Headers/00000001/dchd_savedata.header"}) {
+    std::vector<char> data(1 << 20);  // the save has 17 KB
+    size_t size = 0;
+    if (FILE* in = std::fopen((std::string("sdmc:/switch/cvhd/user") + file).c_str(), "rb")) {
+      size = std::fread(data.data(), 1, data.size(), in);
+      std::fclose(in);
+    }
+    const std::filesystem::path to = std::string(kBenchUser) + file;
+    std::error_code ec;
+    std::filesystem::create_directories(to.parent_path(), ec);
+    bool ok = false;
+    if (size) {
+      if (FILE* out = std::fopen(to.string().c_str(), "wb")) {
+        ok = std::fwrite(data.data(), 1, size, out) == size;
+        ok &= std::fclose(out) == 0;
+      }
+    }
+    std::printf("[nx] bench: save copy %s: %zu bytes%s\n", to.string().c_str(), size, ok ? "" : ", NOT COPIED");
+  }
+}
 }  // namespace
+
+extern "C" bool rex_nx_bench_load(void);  // switch/host/input/nx_input_driver.cpp
 
 int main(int argc, char* argv[]) {
   // Defaults for the console; a cvhd.toml next to the NRO or arguments from hbmenu override them.
@@ -58,6 +86,12 @@ int main(int argc, char* argv[]) {
       if (!a.empty() && a[0] != '#') args.push_back(a);
     }
     std::fclose(fp);
+  }
+  if (rex_nx_bench_load()) {  // whatever args.txt says: a bench run never writes the player's folder
+    args.erase(std::remove_if(args.begin(), args.end(), [](const std::string& a) { return a.rfind("--user_data_root=", 0) == 0; }),
+               args.end());
+    args.push_back(std::string("--user_data_root=") + kBenchUser);
+    bench_copy_save();
   }
   // The build is recompiled from the title update (0.0.2.4): without its files the game faults at start.
   for (const char* need : {"sdmc:/switch/cvhd/game/default.xexp", "sdmc:/switch/cvhd/update/data"}) {

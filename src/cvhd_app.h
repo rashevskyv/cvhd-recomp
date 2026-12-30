@@ -13,7 +13,9 @@
 void CvhdInstallDroppedPackages(const std::filesystem::path& install_dir, const std::filesystem::path& game,
                                 const std::filesystem::path& user, const std::filesystem::path& update);
 
-#if !defined(__SWITCH__)
+#if defined(__SWITCH__)
+extern "C" int rex_nx_bench_index(void);  // switch/host/input/nx_input_driver.cpp: -1 = no bench run
+#else
 #include <filesystem>
 #include <rex/cvar.h>
 REXCVAR_DECLARE(uint32_t, license_mask);
@@ -88,6 +90,9 @@ class CvhdApp : public rex::ReXApp {
 #endif
     // Packages dropped into "install" next to game/ (Switch: sdmc:/switch/cvhd/install): DLC and the title update
     // are unpacked before the XEX loads (src/package_installer.cpp).
+#if defined(__SWITCH__)
+    if (rex_nx_bench_index() >= 0) return;  // a bench run has its own user folder: the packages wait for the player's start
+#endif
     if (!paths.game_data_root.empty())
       CvhdInstallDroppedPackages(paths.game_data_root.parent_path() / "install", paths.game_data_root,
                                  paths.user_data_root, update);

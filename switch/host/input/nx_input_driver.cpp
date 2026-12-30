@@ -1,13 +1,20 @@
 #include <rex/input/nx/nx_input_driver.h>
 
+#include <atomic>
 #include <cstdio>
+#include <ctime>
 #include <unistd.h>
 #include <cstdlib>
 #include <cstring>
 
 #include <rex/input/flags.h>
 #include <rex/logging.h>
+#include <rex/nx_bench.h>
 #include <rex/nx_menu.h>
+
+extern "C" void rex_nx_quick_exit(const char* why);  // switch_nx.cpp: ends the process
+extern "C" volatile unsigned rex_nx_swaps;           // switch_nx.cpp: frames presented
+extern "C" void rex_nx_bench_guest(NxBenchGuest* out);  // src/guest_hooks.cpp
 
 namespace rex::input::nx {
 
@@ -36,6 +43,204 @@ constexpr ButtonMap kButtons[] = {
     {HidNpadButton_Left, X_INPUT_GAMEPAD_DPAD_LEFT},
     {HidNpadButton_Right, X_INPUT_GAMEPAD_DPAD_RIGHT},
 };
+
+// The bench run: sdmc:/switch/cvhd/bench, "<seconds> <stage> <stage> ..." with the stages' file numbers, for example
+// "90 0 1 2 5 7 8". The pad plays by itself: through the menus by the page shown, then in the stage (src/guest_hooks.cpp
+// forces the first stage of the list), logs the frame times and leaves. The file is consumed at start; the run writes
+// back the other stages at its end (not after a crash) for the next start, which takes them only within 15 minutes. The
+// real pad and pad.txt are off. The run plays on a copy of the save (windowed_app_main_nx.cpp).
+constexpr const char* kBenchPath = "sdmc:/switch/cvhd/bench";
+constexpr uint64_t kWarmupMs = 10000;  // the stage's intro: not counted
+constexpr uint64_t kHungMs = 180000;   // no pad poll for so long: the game hangs
+
+struct Bench {
+  bool on = false;
+  NxBenchRequest request;
+  uint64_t start_ms = 0, loaded_ms = 0, entered_ms = 0;
+  // the menus
+  NxBenchGuest seen;
+  uint64_t seen_ms = 0, press_ms = 0;
+  NxBenchKey key = NxBenchKey::None;
+  int downs = 0;
+  // the frames, written by the sampler thread while `measure` is set, read after it ended
+  Thread sampler;
+  bool sampling = false;
+  std::atomic<bool> stop{false}, measure{false};
+  std::atomic<uint64_t> polled_ms{0};  // the last pad poll
+  uint32_t frames = 0, le17 = 0, le34 = 0, longest_us = 0;
+  uint64_t total_us = 0;
+};
+Bench g_bench;
+
+uint64_t NowMs() { return armTicksToNs(armGetSystemTick()) / 1000000ull; }
+
+// The other stages of the list go back into the file for the next start.
+void BenchWriteRest() {
+  char rest[128];
+  if (!NxBenchRest(g_bench.request, (long long)std::time(nullptr), rest, sizeof(rest))) return;
+  if (FILE* fp = std::fopen(kBenchPath, "w")) {
+    std::fprintf(fp, "%s\n", rest);
+    std::fclose(fp);
+    std::printf("[nx] bench: next start runs \"%s\"\n", rest);
+  }
+}
+
+// Watches the swap counter every 0.5 ms: the pad is polled once a frame only, too coarse to time a frame. Also ends a
+// game that hangs: every other time limit is checked at a pad poll.
+void BenchSample(void*) {
+  unsigned last = rex_nx_swaps;
+  uint64_t tick = 0;
+  while (!g_bench.stop) {
+    svcSleepThread(g_bench.measure ? 500000 : 5000000);
+    if (NowMs() > g_bench.polled_ms + kHungMs) {
+      std::printf("[nx] bench: HUNG, stage %d: no pad poll for %llu s\n", g_bench.request.stages[0],
+                  (unsigned long long)(kHungMs / 1000));
+      BenchWriteRest();
+      std::fflush(stdout);
+      rex_nx_quick_exit("the bench hangs");
+      return;
+    }
+    const unsigned swaps = rex_nx_swaps;
+    if (!g_bench.measure) tick = 0;
+    if (swaps == last) continue;
+    const uint64_t now = armGetSystemTick();
+    if (g_bench.measure && tick) {
+      const uint32_t us = uint32_t(armTicksToNs(now - tick) / 1000 / (swaps - last));
+      for (unsigned i = last; i != swaps; i++) {
+        g_bench.frames++;
+        g_bench.total_us += us;
+        g_bench.le17 += us < 17500;  // "17" and "34" with the sampler's 0.5 ms
+        g_bench.le34 += us < 34500;
+      }
+      if (us > g_bench.longest_us) g_bench.longest_us = us;
+    }
+    if (g_bench.measure) tick = now;
+    last = swaps;
+  }
+}
+
+void BenchLoad() {
+  FILE* fp = std::fopen(kBenchPath, "r");
+  if (!fp) return;
+  char line[128] = "";
+  const bool read = std::fgets(line, sizeof(line), fp) != nullptr;
+  std::fclose(fp);
+  unlink(kBenchPath);  // consumed now: after a crash or a hang the next start plays as always
+  if (!read || !NxBenchParse(line, g_bench.request)) {
+    std::printf("[nx] bench: off, the file is not \"<seconds> <stage 0 1 2 5 7 8> ...\": %s\n", line);
+    return;
+  }
+  const long long age = g_bench.request.written ? (long long)std::time(nullptr) - g_bench.request.written : 0;
+  if (age > 900 || age < -60) {
+    std::printf("[nx] bench: off, the rest of an old run (%lld s)\n", age);
+    return;
+  }
+  g_bench.on = true;
+  g_bench.start_ms = NowMs();
+  g_bench.polled_ms = g_bench.start_ms;
+  g_bench.sampling = R_SUCCEEDED(threadCreate(&g_bench.sampler, BenchSample, nullptr, nullptr, 0x10000, 0x2C, -2)) &&
+                     R_SUCCEEDED(threadStart(&g_bench.sampler));
+  std::printf("[nx] bench: on, stage %d for %u s, %d stage(s) in the list, sampler %s\n", g_bench.request.stages[0],
+              g_bench.request.seconds, g_bench.request.count, g_bench.sampling ? "on" : "FAILED");
+  std::fflush(stdout);
+}
+
+// Ends the process by the settings menu's EXIT GAME way (switch_nx.cpp). ran: the stage was measured. The other stages go
+// back into the file either way: one stage that is not reached does not end the list. ponytail: the game does not start
+// itself again (this exit ends the process, so envSetNextLoad would do nothing); the launcher starts it once per stage.
+void BenchEnd(bool ran) {
+  g_bench.on = false;
+  g_bench.measure = false;
+  g_bench.stop = true;
+  if (g_bench.sampling) {
+    threadWaitForExit(&g_bench.sampler);
+    threadClose(&g_bench.sampler);
+  }
+  const int stage = g_bench.request.stages[0];
+  if (ran) {
+    const double s = g_bench.total_us / 1e6;
+    const uint32_t n = g_bench.frames ? g_bench.frames : 1;
+    std::printf("[nx] bench: stage %d done: fps mean %.1f, <=17 ms %.1f%%, <=34 ms %.1f%%, longest %u ms, %u frames in %.1f s\n",
+                stage, s > 0 ? g_bench.frames / s : 0.0, 100.0 * g_bench.le17 / n, 100.0 * g_bench.le34 / n,
+                g_bench.longest_us / 1000, g_bench.frames, s);
+  }
+  BenchWriteRest();
+  std::fflush(stdout);
+  rex_nx_quick_exit("the bench is over");
+}
+
+// The 360 buttons and the left stick's x for this moment (called at every pad poll).
+uint16_t BenchPad(int16_t* lx) {
+  const uint64_t now = NowMs();
+  g_bench.polled_ms = now;
+  NxBenchGuest g;
+  rex_nx_bench_guest(&g);
+  const int stage = g_bench.request.stages[0];
+  const bool loaded = g.load == 3 && g.index == NxBenchIndex(stage);
+  if (!loaded) g_bench.loaded_ms = 0;
+  else if (!g_bench.loaded_ms) g_bench.loaded_ms = now;
+  // In play: the scene says so; a minute after the load it counts without that (the scene's state is read, not tested).
+  if (!g_bench.entered_ms && loaded && (g.scene == 11 || now - g_bench.loaded_ms > 60000)) {
+    g_bench.entered_ms = now;
+    std::printf("[nx] bench: stage %d entered (index %d, id %d, scene %d) after %llu s\n", stage, g.index, g.id, g.scene,
+                (unsigned long long)((now - g_bench.start_ms) / 1000));
+    std::fflush(stdout);
+  }
+
+  if (g_bench.entered_ms) {
+    const uint64_t in = now - g_bench.entered_ms;
+    // Died, cleared or thrown out. 12 lasts one tick at most (the scene can enter and leave it in the same one), then come
+    // the higher states of the result screens, which must not count as play.
+    const bool over = g.scene >= 12 || g.load != 3;
+    if (over || in > kWarmupMs + g_bench.request.seconds * 1000ull) {
+      if (over) std::printf("[nx] bench: the stage ended early after %llu s (scene %d, load %d)\n",
+                            (unsigned long long)(in / 1000), g.scene, g.load);
+      BenchEnd(true);
+      return 0;
+    }
+    g_bench.measure = in > kWarmupMs;
+    // Every 6 s: a walk of 2.5 s with a jump (two to the right, one back), then blows; blows on the walk too.
+    const uint64_t t = in % 6000;
+    const uint16_t blow = (in / 150) % 2 ? X_INPUT_GAMEPAD_X : 0;
+    if (t >= 2500) return blow;
+    const bool back = (in / 6000) % 3 == 2;
+    *lx = back ? -32767 : 32767;  // the stick and the d-pad: the navigation notes walk with the d-pad
+    return blow | (back ? X_INPUT_GAMEPAD_DPAD_LEFT : X_INPUT_GAMEPAD_DPAD_RIGHT) | (t >= 300 && t < 600 ? X_INPUT_GAMEPAD_A : 0);
+  }
+
+  if (now - g_bench.start_ms > 300000) {
+    std::printf("[nx] bench: GAVE UP, stage %d not entered in 300 s: page %d state %d row %d load %d index %d scene %d\n",
+                stage, g.page, g.state, g.row, g.load, g.index, g.scene);
+    BenchEnd(false);
+    return 0;
+  }
+  if (g.page != g_bench.seen.page || g.state != g_bench.seen.state || g.row != g_bench.seen.row) {
+    if (g.page != g_bench.seen.page) g_bench.downs = 0;
+    g_bench.seen = g;
+    g_bench.seen_ms = now;
+  }
+  const uint16_t bit = g_bench.key == NxBenchKey::Start ? X_INPUT_GAMEPAD_START
+                       : g_bench.key == NxBenchKey::A   ? X_INPUT_GAMEPAD_A
+                       : g_bench.key == NxBenchKey::B   ? X_INPUT_GAMEPAD_B
+                       : g_bench.key == NxBenchKey::Up  ? X_INPUT_GAMEPAD_DPAD_UP
+                       : g_bench.key == NxBenchKey::Down ? X_INPUT_GAMEPAD_DPAD_DOWN
+                                                        : 0;
+  if (g.starting) return 0;  // loading: a START there could pause the stage
+  if (g_bench.press_ms && now - g_bench.press_ms < 400) return bit;  // held: a short press is missed at a low fps
+  // Next press: the screen has stood still for 1 s and takes input, and the last press is 2 s old. A screen with no
+  // page (the title) gets START.
+  if ((g.load == 3 && g.index >= 0) || now - g_bench.seen_ms < 1000 || (g_bench.press_ms && now - g_bench.press_ms < 2000) ||
+      (g.page >= 0 && g.state != 5 && now - g_bench.seen_ms < 10000))  // 10 s: in case the state says less than the screen
+    return 0;
+  g_bench.key = NxBenchMenu(g.page, g.row, g_bench.downs);
+  if (g_bench.key == NxBenchKey::None) return 0;
+  if (g_bench.key == NxBenchKey::Down || g_bench.key == NxBenchKey::Up) g_bench.downs++;
+  g_bench.press_ms = now;
+  std::printf("[nx] bench: page %d row %d: press %d (%llu s)\n", g.page, g.row, int(g_bench.key),
+              (unsigned long long)((now - g_bench.start_ms) / 1000));
+  std::fflush(stdout);
+  return 0;  // down from the next poll
+}
 
 int16_t ClampStick(int32_t v) {
   if (v > 32767) v = 32767;
@@ -179,7 +384,12 @@ X_RESULT NXInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
   uint16_t scheduled = 0;
   bool scheduled_lt = false, scheduled_rt = false;
   int16_t slx = 0, sly = 0, srx = 0, sry = 0;
-  if (!schedule_.empty()) {
+  int16_t bench_lx = 0;
+  if (g_bench.on) {  // the bench plays alone
+    scheduled = BenchPad(&bench_lx);
+    held = uint64_t(scheduled) << 40 | uint64_t(bench_lx > 0) << 60 | uint64_t(bench_lx < 0) << 61;  // every change: a new packet
+    slx = bench_lx;
+  } else if (!schedule_.empty()) {
     const uint64_t now = armGetSystemTick();
     for (Scheduled& s : schedule_) {
       if (now >= s.start_tick && now < s.end_tick) {
@@ -200,8 +410,8 @@ X_RESULT NXInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
     }
     if (scheduled || scheduled_lt || scheduled_rt || slx || sly || srx || sry) held ^= 0x8000000000000000ull;  // a change: a new packet
   }
-  const HidAnalogStickState left = padGetStickPos(&pad_, 0);
-  const HidAnalogStickState right = padGetStickPos(&pad_, 1);
+  const HidAnalogStickState left = g_bench.on ? HidAnalogStickState{} : padGetStickPos(&pad_, 0);
+  const HidAnalogStickState right = g_bench.on ? HidAnalogStickState{} : padGetStickPos(&pad_, 1);
   if (out_state) {
     std::memset(out_state, 0, sizeof(*out_state));
     uint16_t buttons = 0;
@@ -256,3 +466,15 @@ X_RESULT NXInputDriver::GetDeviceKeystroke(DeviceId id, uint32_t flags, X_INPUT_
 }
 
 }  // namespace rex::input::nx
+
+// windowed_app_main_nx.cpp, first thing in main (a crash in the boot must not leave the file): true = a bench run.
+extern "C" bool rex_nx_bench_load(void) {
+  rex::input::nx::BenchLoad();
+  return rex::input::nx::g_bench.on;
+}
+
+// src/guest_hooks.cpp, src/cvhd_app.h: the stage table index the bench wants, -1 = no bench.
+extern "C" int rex_nx_bench_index(void) {
+  using rex::input::nx::g_bench;
+  return g_bench.on ? NxBenchIndex(g_bench.request.stages[0]) : -1;
+}

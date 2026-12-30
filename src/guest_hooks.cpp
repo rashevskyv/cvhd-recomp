@@ -3,6 +3,7 @@
 #include <rex/ppc.h>
 #include <rex/system/xmemory.h>  // GuestPtr: the Switch address fold
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #ifdef __SWITCH__
 #include <switch.h>
@@ -22,8 +23,12 @@ extern "C" void __imp__sub_8263D048(PPCContext& __restrict ctx, uint8_t* base);
 #ifdef __SWITCH__
 extern "C" void rex_nx_waited_add(unsigned long long ticks);  // switch_nx.cpp: the busy/frame line
 #endif
+#ifdef __SWITCH__
+static uint8_t* g_bench_base;  // the guest memory, for rex_nx_bench_guest
+#endif
 extern "C" void sub_8263D048(PPCContext& __restrict ctx, uint8_t* base) {
 #ifdef __SWITCH__
+  g_bench_base = base;
   const uint64_t t0 = armGetSystemTick();
   svcSleepThread(20000);
   rex_nx_waited_add(armGetSystemTick() - t0);  // a wait, not work
@@ -107,6 +112,85 @@ CVHD_MEMMOVE_HOOK(sub_830B3010)
 CVHD_MEMSET_HOOK(sub_830B2A40)
 
 #ifdef __SWITCH__  // proven against the Switch build's code only; other hosts keep the recompiled bodies
+// The bench run (switch/host/input/nx_input_driver.cpp, sdmc:/switch/cvhd/bench): what the guest shows, and the stage it
+// starts. Addresses: title update exe 0.0.2.4.
+#include "../switch/host/include/rex/nx_bench.h"
+
+extern "C" int rex_nx_bench_index(void);  // nx_input_driver.cpp: the stage table index to start, -1 = no bench
+
+static int g_bench_scene = -1;
+static bool g_bench_starting;
+
+extern "C" void rex_nx_bench_guest(NxBenchGuest* out) {
+  *out = NxBenchGuest{};
+  out->starting = g_bench_starting;
+  uint8_t* base = g_bench_base;
+  if (!base) return;
+  out->scene = g_bench_scene;
+  const auto pointer = [](uint32_t p) { return p >= 0x10000 && !(p & 3); };
+  if (const uint32_t g = REX_LOAD_U32(0x8291D9C8); pointer(g)) {
+    out->load = int(REX_LOAD_U32(g + 4));
+    out->index = int(REX_LOAD_U32(g + 12));
+    out->id = int(REX_LOAD_U32(g + 16));
+  }
+  uint32_t mgr = REX_LOAD_U32(0x8291D954);
+  if (!pointer(mgr) || !pointer(mgr = REX_LOAD_U32(mgr))) return;
+  const uint32_t slot = REX_LOAD_U32(mgr + 832);
+  if (slot > 3) return;
+  const uint32_t page = REX_LOAD_U32(mgr + 800 + 8 * slot);
+  if (!pointer(page)) return;
+  out->state = REX_LOAD_U8(mgr + 916);
+  out->page = int(REX_LOAD_U32(page + 128));
+  if (out->page == 40) {
+    const uint32_t body = REX_LOAD_U32(page + 156);
+    if (pointer(body)) out->row = int(REX_LOAD_U32(body + 80));
+  }
+}
+
+// Menu page turn: r4 = the page id.
+extern "C" void __imp__sub_82417E48(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82417E48(PPCContext& __restrict ctx, uint8_t* base) {
+  if (rex_nx_bench_index() >= 0) {
+    g_bench_base = base;
+    std::printf("[nx] bench: page turn %u\n", ctx.r4.u32);
+  }
+  __imp__sub_82417E48(ctx, base);
+}
+
+// The gameplay scene's tick: its state is at this + 32.
+extern "C" void __imp__sub_82479998(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82479998(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t scene = ctx.r3.u32;
+  __imp__sub_82479998(ctx, base);
+  if (rex_nx_bench_index() < 0) return;
+  const int state = int(REX_LOAD_U32(scene + 32));
+  if (state != g_bench_scene) std::printf("[nx] bench: scene state %d\n", state);
+  g_bench_scene = state;
+}
+
+// StageStart(index, flag): the one place where the stage's files, set data, id and music are chosen. A bench run puts
+// its stage (normal difficulty) there; offline play only (no replay, no survival mode).
+extern "C" void __imp__sub_82593438(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82593438(PPCContext& __restrict ctx, uint8_t* base) {
+  constexpr uint32_t kSession = 0x82933588;
+  const int index = rex_nx_bench_index();
+  if (index >= 0) {
+    g_bench_starting = true;
+    const uint32_t g = REX_LOAD_U32(0x8291D9C8);
+    const uint32_t stages = g ? (REX_LOAD_U32(g + 208) - REX_LOAD_U32(g + 204)) / 4 : 0;
+    const bool force = uint32_t(index) < stages && REX_LOAD_U8(kSession + 4038) && !REX_LOAD_U8(kSession + 4040) &&
+                       REX_LOAD_U32(kSession + 4024) != 2;
+    std::printf("[nx] bench: stage start, menu's index %u, forced to %d: %s (%u stages)\n", ctx.r3.u32, index,
+                force ? "yes" : "no", stages);
+    if (force) {
+      ctx.r3.u64 = uint32_t(index);
+      REX_STORE_U8(kSession + 4035, uint8_t(index));
+      REX_STORE_U8(kSession + 4036, 0);
+    }
+  }
+  __imp__sub_82593438(ctx, base);
+}
+
 // BEGIN native leaf functions (tests/guest_native_test.py cuts this block out and compares it with the generated code)
 // Hot guest functions rewritten natively. Same memory writes (dead stack slots too) and same PPCContext on return as
 // the recompiled bodies, except which bits a NaN carries (the compiler picks them per site). Precondition (the guest ABI): no pointer argument points below the caller's r1.
