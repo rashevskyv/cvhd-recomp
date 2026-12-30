@@ -23,6 +23,8 @@ enum : uint32_t {
   kNxCpSwap,     // span: the command thread's swap; ends a traced frame
   kNxJob,        // span: one guest job, obj = its guest function
   kNxFlip,       // point: the guest's flip callback, obj = its argument as the game passed it
+  kNxSample,     // point in the sampler thread's buffer: one PC sample of another thread. cpu0 = sampler's thread index,
+                 // cpu1 = the hex of an "XThread%08X" name (0 = not one), obj = PC - NRO base
 };
 
 extern "C" {
@@ -32,6 +34,7 @@ extern volatile int rex_nx_ab_yield0;    // bench word "yield0": the guest's Sle
 void rex_nx_trace_start(NxTraceRecord* r, uint32_t kind, uint32_t obj);
 void rex_nx_trace_end(const NxTraceRecord* r);
 void rex_nx_trace_point(uint32_t kind, uint32_t obj);
+void rex_nx_trace_sample(uint32_t thread, uint32_t name_hex, uint32_t pc);  // kNxSample, from the PC sampler
 void rex_nx_trace_arm(unsigned frames);   // record until `frames` command-thread swaps are done
 void rex_nx_trace_write(const char* path);  // no file when rex_nx_trace_arm was never called
 }

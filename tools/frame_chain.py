@@ -12,7 +12,9 @@ import collections
 import struct
 import sys
 
-WAIT, MULTI, SLEEP, REGWAIT, RINGWAIT, SIGNAL, VBLANK, GUEST_SWAP, CP_SWAP, JOB, FLIP = range(1, 12)
+WAIT, MULTI, SLEEP, REGWAIT, RINGWAIT, SIGNAL, VBLANK, GUEST_SWAP, CP_SWAP, JOB, FLIP, SAMPLE = range(1, 13)
+# the PC sampler's first three threads; the others are "XThread%08X" and a sample carries the number
+NAMED = ('Main XThread', 'GPU Commands', 'Audio Worker')
 BLOCKED = (WAIT, MULTI, SLEEP, REGWAIT, RINGWAIT)
 HEAD = struct.Struct('<4sIQ')
 THREAD = struct.Struct('<32s4I')
@@ -27,7 +29,8 @@ class Thread:
         self.name, self.priority, self.core, self.records, self.dropped = name, priority, core, records, dropped
         # CPU time samples (tick, unwrapped CPU ticks); between samples the CPU time is interpolated
         self.st, self.sc, total, last = [], [], 0, None
-        for t, c in sorted([(r.t0, r.cpu0) for r in records] + [(r.t1, r.cpu1) for r in records]):
+        own = [r for r in records if r.kind != SAMPLE]  # a sample's cpu0/cpu1 are not CPU ticks
+        for t, c in sorted([(r.t0, r.cpu0) for r in own] + [(r.t1, r.cpu1) for r in own]):
             if last is not None:
                 d = (c - last) & 0xFFFFFFFF
                 total += d if d < 0x80000000 else 0
@@ -87,9 +90,12 @@ class Trace:
         self.freq, self.threads = load(data)
         self.signals = collections.defaultdict(list)  # obj -> [(t, thread)]
         vblank, swaps = [], []
+        self.samples = []  # (t, sampled index, XThread number, pc)
         for i, th in enumerate(self.threads):
             for r in th.records:
-                if r.kind == SIGNAL:
+                if r.kind == SAMPLE:
+                    self.samples.append((r.t0, r.cpu0, r.cpu1, r.obj))
+                elif r.kind == SIGNAL:
                     self.signals[r.obj].append((r.t0, i))
                 elif r.kind == VBLANK and r.obj == 0:
                     vblank.append(r.t0)
@@ -105,6 +111,27 @@ class Trace:
         self.frames = [(a[0], b[0], b[1]) for a, b in zip(swaps, swaps[1:]) if cut is None or b[0] <= cut]
         if len(self.frames) > 2:
             del self.frames[0]  # the recording starts inside it: not every thread is there yet
+
+    def job_free(self, min_ticks):
+        """The stretches of the frames, at least min_ticks long, in which no job runs on any thread."""
+        first, last = self.frames[0][0], self.frames[-1][1]
+        out, t = [], first
+        for a, b in sorted(j for th in self.threads for j in th.jobs) + [(last, last)]:
+            if min(a, last) - t >= min_ticks:
+                out.append((t, min(a, last)))
+            t = max(t, b)
+        return out
+
+    def sample_thread(self, index, number):
+        """The traced thread a PC sample belongs to, or None."""
+        for i, th in enumerate(self.threads):
+            name = th.name.rsplit('#', 1)[0]
+            if number:
+                if name.startswith('XThread') and int(name[7:] or '0', 16) == number:
+                    return i
+            elif index < len(NAMED) and name.startswith(NAMED[index]):
+                return i
+        return None
 
     def job_end(self, who, a, b):
         """(time, thread) of the last job another thread ended in [a, b), or None."""
@@ -196,6 +223,48 @@ class Trace:
         return out
 
 
+def serial(tr, show=4):
+    """Who runs while no job does (the frame's serial part), and on which code by the PC samples (prof runs only)."""
+    ms, n = 1000.0 / tr.freq, len(tr.frames)
+    first = tr.frames[0][0]
+    free = tr.job_free(tr.freq // 1000)
+    total = [sum(th.ran(a, b) for a, b in free) for th in tr.threads]
+    pcs, starts, who = collections.defaultdict(collections.Counter), [a for a, _ in free], {}
+    for t, index, number, pc in tr.samples:
+        k = bisect.bisect_right(starts, t) - 1
+        if k < 0 or t >= free[k][1]:
+            continue
+        if (index, number) not in who:
+            who[index, number] = tr.sample_thread(index, number)
+        i = who[index, number]
+        if i is None:
+            continue
+        th = tr.threads[i]
+        s = bisect.bisect_right(th.starts, t) - 1
+        if s < 0 or th.spans[s].t1 <= t:  # a sample inside a traced wait shows only the wait
+            pcs[i][pc] += 1
+    # a trace without CPU ticks (Eden) still has the samples
+    busy = sorted((i for i in range(len(tr.threads)) if total[i] * ms / n >= 0.05 or pcs.get(i)),
+                  key=lambda i: (-total[i], -sum(pcs.get(i, {}).values())))
+    print('\njob-free stretches of 1 ms or more: %u, %.2f ms/frame; who ran in them, mean ms/frame (top sample PCs, ELF offset x samples)'
+          % (len(free), sum(b - a for a, b in free) * ms / n))
+    for i in busy:
+        print('  %-28s %6.2f  %s' % (tr.threads[i].name, total[i] * ms / n,
+                                     ' '.join('+0x%X x%u' % kv for kv in pcs[i].most_common(12))))
+    step = tr.freq // 2000
+    for a, b in free[::max(1, len(free) // show)][:show]:
+        print('\n  at +%.2f ms, %.2f ms long; 0.5 ms a char: # ran over half of it, + over a tenth' % ((a - first) * ms, (b - a) * ms))
+        for i in busy:
+            th = tr.threads[i]
+            if th.ran(a, b) * ms >= 0.2:
+                strip = ''
+                for x in range(a, b, step):
+                    part = th.ran(x, min(x + step, b)) / (min(x + step, b) - x)
+                    strip += '#' if part > 0.5 else '+' if part > 0.1 else '.'
+                print('    %-28s %s' % (th.name, strip))
+    return free, total, pcs, busy
+
+
 def report(data, all_frames=False):
     tr = Trace(data)
     ms = 1000.0 / tr.freq
@@ -251,6 +320,7 @@ def report(data, all_frames=False):
             print('  sub_%08X %6.1f %7.2f %7.2f' % (fn, len(d) / n, sum(d) * ms / n, max(d) * ms))
     print('\nvblanks %u, guest swaps %u, swaps %u; flip callback argument (interval<<8 | threshold): %s' % (
         counts[VBLANK, 0], counts[GUEST_SWAP, 0], n, ', '.join('0x%03X x%u' % kv for kv in flips.items()) or 'none'))
+    serial(tr)
     return tr
 
 
@@ -306,6 +376,26 @@ def selftest():
     assert got == want, got
     usage = {tr.threads[i].name.split('#')[0]: [round(v / 19200.0, 2) for v in u] for i, u in tr.usage(begin, end).items()}
     assert usage['worker'][1] == 3, usage
+    # the serial part: an XThread runs 6 of the 18 ms, evenly; jobs run 3-8 and 9-13; two samples of it, one in a job
+    ms = 19200
+
+    def raw(records):
+        return b''.join(RECORD.pack(*r) for r in records)
+
+    extra = [('XThread000000AB', raw([(0, 18 * ms, 0, 6 * ms, 0, 0)]), 1),
+             ('sampler', raw([(at * ms, at * ms, 5, 0xAB, pc, SAMPLE) for at, pc in ((2, 0x1000), (5, 0x2000))]), 2)]
+    base = synthetic(1)
+    head_end = HEAD.size + 3 * THREAD.size
+    data = HEAD.pack(b'FCT1', 5, 19200000) + base[HEAD.size:head_end]
+    data += b''.join(THREAD.pack(name.encode(), 0x3B, 0, count, 0) for name, _, count in extra)
+    data += base[head_end:] + b''.join(body for _, body, _ in extra)
+    free, total, pcs, _ = serial(Trace(data))
+    assert [(a // ms, b // ms) for a, b in free] == [(0, 3), (8, 9), (13, 18)], free
+    assert abs(total[3] / ms - 3) < 0.01, total
+    assert {i: dict(c) for i, c in pcs.items() if c} == {3: {0x1000: 1}}, pcs
+    # the same without CPU ticks, as in Eden: the thread with a sample stays in the table
+    idle = raw([(0, 18 * ms, 0, 0, 0, 0)])
+    assert 3 in serial(Trace(data.replace(extra[0][1], idle)))[3]
     print('\nframe_chain selftest: ok')
 
 

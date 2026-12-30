@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <stdexcept>
@@ -11,6 +12,8 @@
 #include <unistd.h>
 
 #include <switch.h>
+
+#include <rex/nx_trace.h>
 
 #include "cvhd_version.h"  // written by switch/build.sh: CVHD_VERSION, CVHD_BUILD_UTC
 
@@ -60,10 +63,14 @@ volatile unsigned long long rex_nx_wait_spin_ns = 30000, rex_nx_wait_spin_hits =
 // path. File sdmc:/switch/cvhd/cslock_us, read once in userAppInit: two protocols must never meet on one lock word.
 volatile int rex_nx_cs_spin_us = 10;
 // The wait profile (threading_switch.cpp: two global mutexes on every wait and signal) and the PC sampler (it
-// pauses the busy threads 100 times a second): only with the file sdmc:/switch/cvhd/prof.
+// pauses the busy threads 100 times a second): only with the file sdmc:/switch/cvhd/prof (the sampler alone: sample).
 volatile int rex_nx_waitprof = 0;
 // memory_nx.cpp: dirty-page flushes asked by the command processor.
 extern volatile uint64_t rex_nx_flush_calls, rex_nx_flush_pages;
+// Counted by the SDK (sdk-edits.py: ExecutePacketType0, BaseHeap::AllocRange), printed every 2 s here: the type-0
+// packets (single = one register, one-register = the same register count times) and the guest's page allocations.
+volatile uint64_t rex_nx_type0_packets = 0, rex_nx_type0_single = 0, rex_nx_type0_onereg = 0, rex_nx_type0_regs = 0;
+volatile uint64_t rex_nx_alloc_calls = 0, rex_nx_alloc_ticks = 0;
 }
 
 namespace {
@@ -375,11 +382,11 @@ struct SampledThread {
         u32 count;
     } locks[12];
 };
-// The main thread, the command processor, the audio worker and the game's first six other threads
-// (named "XThread..." by the SDK): a loader thread that goes silent shows where it sits.
-SampledThread sampled[9] = {{"Main XThread", 0}, {"GPU Commands", 0}, {"Audio Worker", 0}, {"XThread", 0},
-                            {"XThread", 1},      {"XThread", 2},      {"XThread", 3},      {"XThread", 4},
-                            {"XThread", 5}};
+// The main thread, the command processor, the audio worker and the game's other threads (named "XThread..." by the
+// SDK, up to 21 of them: the four job workers and the six small threads too); a silent loader shows where it sits.
+// sampler_loop fills in the XThread entries.
+constexpr u32 kSampled = 24;
+SampledThread sampled[kSampled] = {{"Main XThread", 0}, {"GPU Commands", 0}, {"Audio Worker", 0}};
 Thread sampler_thread;
 volatile bool sampler_running = false;
 
@@ -390,13 +397,15 @@ struct CumBucket {
     u64 key;  // (thread index << 48) | ((pc - base) >> 12) + 1, 0 = free
     u32 count;
 };
-CumBucket cum_buckets[16384];
-u32 cum_samples[9];
+constexpr u32 kCumBuckets = 32768;
+CumBucket cum_buckets[kCumBuckets];
+u32 cum_samples[kSampled];
+u32 cum_dropped = 0;  // samples that found the table full
 
 void cum_add(u32 thread_index, u64 off) {
     const u64 key = (u64(thread_index) << 48) | ((off >> 12) + 1);
     cum_samples[thread_index]++;
-    for (u32 i = (u32)(key * 2654435761u) % 16384, n = 0; n < 16384; i = (i + 1) % 16384, n++) {
+    for (u32 i = (u32)(key * 2654435761u) % kCumBuckets, n = 0; n < kCumBuckets; i = (i + 1) % kCumBuckets, n++) {
         if (cum_buckets[i].key == key) {
             cum_buckets[i].count++;
             return;
@@ -407,30 +416,36 @@ void cum_add(u32 thread_index, u64 off) {
             return;
         }
     }
+    cum_dropped++;
 }
 
 void print_pc_cumulative() {
-    for (u32 t = 0; t < 9; t++) {
+    // The top 24 of each thread in one pass over the table (24 threads x 24 scans of it would stall the log thread).
+    static const CumBucket* top[kSampled][24];
+    u32 n_top[kSampled] = {};
+    for (const CumBucket& b : cum_buckets) {
+        if (b.key == 0) continue;
+        const u32 t = u32(b.key >> 48);
+        u32 i = n_top[t] < 24 ? n_top[t]++ : 24;
+        for (; i > 0 && top[t][i - 1]->count < b.count; i--) {
+            if (i < 24) top[t][i] = top[t][i - 1];
+        }
+        if (i < 24) top[t][i] = &b;
+    }
+    for (u32 t = 0; t < kSampled; t++) {
         if (cum_samples[t] == 0) continue;
         const SampledThread& st = sampled[t];
         char line[1024];
         int n = std::snprintf(line, sizeof(line), "[nx] pctop %s (%u samples):", st.name[0] ? st.name : st.prefix, cum_samples[t]);
-        // top 24 by count (a 16384-entry scan per pick: 24 scans every 30 s)
-        u32 floor = 0xFFFFFFFFu;
-        for (int top = 0; top < 24; top++) {
-            const CumBucket* best = nullptr;
-            for (const CumBucket& b : cum_buckets) {
-                if (b.key == 0 || (b.key >> 48) != t || b.count >= floor) continue;
-                if (best == nullptr || b.count > best->count) best = &b;
-            }
-            if (best == nullptr || best->count * 1000 < cum_samples[t]) break;  // under 0.1%: stop
-            floor = best->count;
-            if (n > (int)sizeof(line) - 32) break;
-            n += std::snprintf(line + n, sizeof(line) - n, " +0x%llX %.1f%% |", (unsigned long long)(((best->key & 0xFFFFFFFFFFFFull) - 1) << 12),
-                               best->count * 100.0 / cum_samples[t]);
+        for (u32 k = 0; k < n_top[t]; k++) {
+            const CumBucket& b = *top[t][k];
+            if (b.count * 1000 < cum_samples[t] || n > (int)sizeof(line) - 32) break;  // under 0.1%: stop
+            n += std::snprintf(line + n, sizeof(line) - n, " +0x%llX %.1f%% |", (unsigned long long)(((b.key & 0xFFFFFFFFFFFFull) - 1) << 12),
+                               b.count * 100.0 / cum_samples[t]);
         }
         std::printf("%s\n", line);
     }
+    if (cum_dropped) std::printf("[nx] pctop: %u samples dropped, the table is full\n", cum_dropped);
 }
 
 void sample_pc(SampledThread& st, u64 pc) {
@@ -489,8 +504,14 @@ void record_lock_wait(SampledThread& st, const ThreadContext& ctx) {
 }
 
 void sampler_loop(void*) {
+    for (u32 i = 3; i < kSampled; i++) {
+        sampled[i].prefix = "XThread";
+        sampled[i].ordinal = int(i) - 3;
+    }
     while (sampler_running) {
-        svcSleepThread(10'000'000LL);
+        // About 200 Hz while the frame trace records (bench runs, about 5 s): its samples go into the trace. Not a
+        // divisor of the frame, so the samples move over the frame's phases.
+        svcSleepThread(rex_nx_trace_on ? 4'300'000LL : 10'000'000LL);
         for (SampledThread& st : sampled) {
             Handle handle = INVALID_HANDLE;
             mutexLock(&nx_threads_lock);
@@ -518,6 +539,14 @@ void sampler_loop(void*) {
                 continue;
             }
             sample_pc(st, ctx.pc.x);
+            if (rex_nx_trace_on) {
+                const u64 off = ctx.pc.x - reinterpret_cast<u64>(&_start);
+                if (off < 0x10000000ull) {
+                    // "XThread9414DE60" -> 0x9414DE60: the trace reader rebuilds the name from it
+                    const u32 hex = std::strncmp(st.name, "XThread", 7) == 0 ? u32(std::strtoul(st.name + 7, nullptr, 16)) : 0;
+                    rex_nx_trace_sample(u32(&st - sampled), hex, u32(off));
+                }
+            }
             const u64 fn = reinterpret_cast<u64>(&svcArbitrateLock);
             const u64 cv = reinterpret_cast<u64>(&svcWaitProcessWideKeyAtomic);
             // memcpy too (mutex 0 in the line): its callers name which copy costs the command thread 17-30%.
@@ -655,6 +684,24 @@ void log_flush_loop(void*) {
                 }
                 last_fc = fc;
                 last_fp = fp;
+                static u64 last_tp = 0, last_ts = 0, last_to = 0, last_tr = 0, last_ac = 0, last_at = 0;
+                const u64 tp = rex_nx_type0_packets, ts = rex_nx_type0_single, to = rex_nx_type0_onereg, tr = rex_nx_type0_regs;
+                if (tp != last_tp) {
+                    std::printf("[nx] type0: %llu packets (%llu single, %llu one-register), %llu registers\n",
+                                (unsigned long long)(tp - last_tp), (unsigned long long)(ts - last_ts),
+                                (unsigned long long)(to - last_to), (unsigned long long)(tr - last_tr));
+                }
+                last_tp = tp;
+                last_ts = ts;
+                last_to = to;
+                last_tr = tr;
+                const u64 ac = rex_nx_alloc_calls, at = rex_nx_alloc_ticks;
+                if (ac != last_ac) {
+                    std::printf("[nx] alloc: %llu AllocRange calls, %llu us\n", (unsigned long long)(ac - last_ac),
+                                (unsigned long long)(armTicksToNs(at - last_at) / 1000ull));
+                }
+                last_ac = ac;
+                last_at = at;
             }
             last_profile = now;
 #ifndef __SWITCH2__
@@ -713,8 +760,10 @@ void open_log() {
         std::printf("[nx] WAIT_REG_MEM polls sleep %u us each (file sdmc:/switch/cvhd/cpsleep_us)\n", sleep_us);
     }
     rex_nx_waitprof = access("sdmc:/switch/cvhd/prof", F_OK) == 0;
-    std::printf("[nx] wait profile and PC sampler %s\n", rex_nx_waitprof ? "on (file sdmc:/switch/cvhd/prof)" : "off (file sdmc:/switch/cvhd/prof turns them on)");
-    sampler_running = rex_nx_waitprof;
+    // the sampler alone: the wait profile's two global mutexes change the timing that the frame trace measures
+    sampler_running = rex_nx_waitprof || access("sdmc:/switch/cvhd/sample", F_OK) == 0;
+    std::printf("[nx] wait profile %s, PC sampler %s (file sdmc:/switch/cvhd/prof turns on both, sample only the sampler)\n",
+                rex_nx_waitprof ? "on" : "off", sampler_running ? "on" : "off");
 #ifdef __SWITCH2__
     if (sampler_running) start_host_thread(&sampler_thread, sampler_loop, 0x1C);
 #else

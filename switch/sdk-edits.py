@@ -2168,3 +2168,38 @@ _info = ('  if (!regs.GetRegisterInfo(index)) {' + NL +
          '    REXGPU_DEBUG("GPU: Write to unknown register ({:04X} = {:08X})", index, value);' + NL + '  }' + NL)
 edit('src/graphics/command_processor.cpp', [(_info, '#ifndef __SWITCH__' + NL + _info + '#endif' + NL)])
 print('changed (40):', *changed, sep=NL + '  ')
+
+
+# A later step rewrites around some of these spots, so a missing anchor stops the build instead of a warning.
+def nx_must(rel, old, new):
+    edit(rel, [(old, new)])
+    if new not in open(os.path.join(SDK, rel), encoding='utf-8').read():
+        raise SystemExit(rel + ': anchor not found: ' + old[:60])
+
+
+def nx_declare(rel, names):
+    decl = '#ifdef __SWITCH__' + NL + '#include <cstdint>' + NL + 'extern "C" volatile uint64_t ' + names + \
+           ';  // switch_nx.cpp' + NL + '#endif' + NL
+    text = open(os.path.join(SDK, rel), encoding='utf-8').read()
+    if decl not in text:
+        write(rel, decl + text)
+
+
+# --- 41. Counters for the 60 fps work (docs/60fps-hypotheses.md P0): type-0 packets, the guest's page allocations. -----
+_type0 = '  uint32_t base_index = (packet & 0x7FFF);' + NL + '  uint32_t write_one_reg = (packet >> 15) & 0x1;' + NL
+nx_must('src/graphics/command_processor.cpp', _type0,
+        _type0 + '#ifdef __SWITCH__' + NL + '  rex_nx_type0_packets++;' + NL + '  rex_nx_type0_regs += count;' + NL +
+        '  if (write_one_reg) rex_nx_type0_onereg++;' + NL + '  else if (count == 1) rex_nx_type0_single++;' + NL + '#endif' + NL)
+nx_declare('src/graphics/command_processor.cpp',
+           'rex_nx_type0_packets, rex_nx_type0_single, rex_nx_type0_onereg, rex_nx_type0_regs')
+_alloc = '  *out_address = 0;' + NL + NL + '  alignment = rex::round_up(alignment, page_size_);' + NL
+nx_must('src/system/xmemory.cpp', _alloc,
+        '  *out_address = 0;' + NL + '#ifdef __SWITCH__' + NL +
+        '  __atomic_fetch_add(&rex_nx_alloc_calls, 1, __ATOMIC_RELAXED);  // several guest threads allocate' + NL +
+        '  struct NxAllocClock {' + NL +
+        '    static uint64_t Now() { uint64_t t; asm volatile("mrs %0, cntpct_el0" : "=r"(t)); return t; }' + NL +
+        '    uint64_t t0 = Now();' + NL +
+        '    ~NxAllocClock() { __atomic_fetch_add(&rex_nx_alloc_ticks, Now() - t0, __ATOMIC_RELAXED); }' + NL +
+        '  } nx_alloc_clock;' + NL + '#endif' + NL + NL + '  alignment = rex::round_up(alignment, page_size_);' + NL)
+nx_declare('src/system/xmemory.cpp', 'rex_nx_alloc_calls, rex_nx_alloc_ticks')
+print('changed (41):', *changed, sep=NL + '  ')

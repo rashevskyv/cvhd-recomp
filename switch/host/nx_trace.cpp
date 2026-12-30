@@ -105,6 +105,12 @@ extern "C" void rex_nx_trace_point(uint32_t kind, uint32_t obj) {
   Put({t, t, cpu, cpu, obj, kind});
 }
 
+extern "C" void rex_nx_trace_sample(uint32_t thread, uint32_t name_hex, uint32_t pc) {
+  if (!rex_nx_trace_on) return;
+  const uint64_t t = armGetSystemTick();
+  Put({t, t, thread, name_hex, pc, kNxSample});  // cpu0/cpu1 are not CPU ticks here: the reader skips them
+}
+
 extern "C" void rex_nx_trace_arm(unsigned frames) {
   if (g_armed) return;
   g_armed = true;
