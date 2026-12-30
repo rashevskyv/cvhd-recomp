@@ -2138,3 +2138,27 @@ nx_insert('src/system/xthread.cpp',
 nx_insert('src/system/xthread.cpp', '        rex::thread::MaybeYield();' + NL,
           nx_guard('        NxTraceSpan nx_trace_span(kNxSleep, 0);') + '        rex::thread::MaybeYield();' + NL)
 print('changed (38):', *changed, sep=NL + '  ')
+
+# --- 39. Guest critical sections on a futex, Switch 1 (switch/host/include/rex/nx_cs.h): no hand-off to a sleeping waiter,
+# so no lock convoy. rex_nx_cs_spin_us < 0 keeps the SDK's event path for the whole run. -----------------------------------
+def nx_cs(old, body):
+    nx_insert_cs = old + NL + '#if defined(__SWITCH__) && !defined(__SWITCH2__)' + NL + \
+        '  if (rex_nx_cs_spin_us >= 0) {' + NL + body + '  }' + NL + '#endif' + NL
+    edit(CS_CPP, [(old + NL, nx_insert_cs)])
+    if nx_insert_cs not in open(os.path.join(SDK, CS_CPP), encoding='utf-8').read():
+        raise SystemExit(CS_CPP + ': anchor not found: ' + old[:60])
+
+
+CS_CPP = 'src/kernel/xboxkrnl/xboxkrnl_rtl.cpp'
+nx_cs('void RtlEnterCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {',
+      '    NxCsEnter(reinterpret_cast<X_RTL_CRITICAL_SECTION*>(cs.host_address()), XThread::GetCurrentThread()->guest_object(),' + NL +
+      '              cs.guest_address(), rex_nx_cs_spin_us);' + NL + '    return;' + NL)
+nx_cs('u32 RtlTryEnterCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {',
+      '    return NxCsTryEnter(reinterpret_cast<X_RTL_CRITICAL_SECTION*>(cs.host_address()),' + NL +
+      '                        XThread::GetCurrentThread()->guest_object());' + NL)
+nx_cs('void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {',
+      '    NxCsLeave(reinterpret_cast<X_RTL_CRITICAL_SECTION*>(cs.host_address()), cs.guest_address());' + NL + '    return;' + NL)
+text = open(os.path.join(SDK, CS_CPP), encoding='utf-8').read()
+if '#include <rex/nx_cs.h>' not in text:
+    write(CS_CPP, '#if defined(__SWITCH__) && !defined(__SWITCH2__)' + NL + '#include <rex/nx_cs.h>' + NL + '#endif' + NL + text)
+print('changed (39):', *changed, sep=NL + '  ')

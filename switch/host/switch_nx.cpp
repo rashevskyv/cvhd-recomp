@@ -56,6 +56,9 @@ extern volatile unsigned long long rex_nx_rm_contended, rex_nx_rm_sleeps, rex_nx
 volatile unsigned long long rex_nx_multi_waits = 0, rex_nx_multi_timeouts = 0;
 // Spin before a plain wait sleeps (sdk-edits, PosixConditionBase::Wait): nanoseconds, file sdmc:/switch/cvhd/waitspin_us.
 volatile unsigned long long rex_nx_wait_spin_ns = 30000, rex_nx_wait_spin_hits = 0, rex_nx_wait_spin_misses = 0;
+// Guest critical sections (Switch 1, rex/nx_cs.h): spin microseconds before the futex sleep, -1 = the SDK's event
+// path. File sdmc:/switch/cvhd/cslock_us, read once in userAppInit: two protocols must never meet on one lock word.
+volatile int rex_nx_cs_spin_us = 10;
 // The wait profile (threading_switch.cpp: two global mutexes on every wait and signal) and the PC sampler (it
 // pauses the busy threads 100 times a second): only with the file sdmc:/switch/cvhd/prof.
 volatile int rex_nx_waitprof = 0;
@@ -806,6 +809,15 @@ extern "C" void userAppInit(void) {
         std::fclose(f);
     }
     std::printf("[nx] wait spin: %llu us before a plain wait sleeps (sdmc:/switch/cvhd/waitspin_us, 0 = off)\n", rex_nx_wait_spin_ns / 1000);
+#ifndef __SWITCH2__
+    if (FILE* f = std::fopen("sdmc:/switch/cvhd/cslock_us", "r")) {
+        int us = 0;
+        if (std::fscanf(f, "%d", &us) == 1) rex_nx_cs_spin_us = us;
+        std::fclose(f);
+    }
+    std::printf("[nx] guest critical sections: %s, spin %d us (sdmc:/switch/cvhd/cslock_us, -1 = the SDK's events)\n",
+                rex_nx_cs_spin_us < 0 ? "SDK events (hand-off)" : "futex", rex_nx_cs_spin_us);
+#endif
     std::printf("[nx] recursive mutexes: %s (sdmc:/switch/cvhd/nospin restores libnx's)\n", rm_spin ? "spin then 20 us sleeps" : "libnx kernel hand-off");
     pinning = access("sdmc:/switch/cvhd/nopin", F_OK) != 0;
     guest_priorities = access("sdmc:/switch/cvhd/gameprio", F_OK) == 0;
