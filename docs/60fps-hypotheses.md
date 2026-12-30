@@ -318,7 +318,8 @@ P1 is before P2 because it is small and cannot change gameplay. After P2 and P3,
 ### 4.1 Console runs
 
 CPU 1020 / GPU 307 / memory 2131 MHz, self-playing bench, sampler off. Each cell: run 1 / run 2, or one value when
-both runs gave the same. No audio underrun, no dropped frame, no crash. `busy` and `uni` are the GPU command thread.
+both runs gave the same. No audio underrun during play, no dropped frame, no crash. `busy` and `uni` are the GPU command
+thread. The share of frames is the bench line `<=17 ms`.
 
 | build | level | fps | frames <= 16.7 ms, % | `busy` ms | `uni` ms |
 |---|---|---|---|---|---|
@@ -334,6 +335,21 @@ both runs gave the same. No audio underrun, no dropped frame, no crash. `busy` a
 | **P1b `8184c93`** | 0 | **59.7 / 59.0** | 98.7 / 98.3 | 6.44 / 6.62 | 0.18 / 0.20 |
 | P1b | 2 | **50.1 / 50.4** | 79.4 / 80.1 | 6.68 | 0.22 / 0.21 |
 | P1b | 5 | 59.9 | 99.0 / 99.2 | 5.63 | 0.16 |
+| **P1c `a9f019f`**, new rule | 0 | **59.8 / 59.9** | 99.0 | 6.44 / 6.39 | 0.19 |
+| P1c, new rule | 2 | **55.1 / 56.1** | 90.4 / 92.0 | 6.85 / 6.63 | 0.23 / 0.21 |
+| P1c, new rule | 5 | 60.0 | 99.3 | 5.66 | 0.16 |
+| P1c with the file `fpcr` (old rule) | 0 | 59.8 | 98.8 / 99.0 | 6.53 / 6.42 | 0.19 |
+| P1c, old rule | 2 | 50.5 / 50.3 | 80.2 / 79.9 | 6.65 / 6.58 | 0.21 |
+| P1c, old rule | 5 | 59.9 | 99.4 | 5.70 | 0.16 |
+| P1b again, in the P1c series | 0 | 59.8 | 99.2 / 99.1 | 6.42 / 6.47 | 0.18 |
+| P1b again, in the P1c series | 2 | 50.3 / 50.6 | 79.9 / 80.4 | 6.63 / 6.57 | 0.21 |
+
+**P1c passes the H13 gate.** Against the same NRO with the old rule, W is 3.6 core-ms less on level 0 and 3.9 on level 2.
+The new rule stays the default. 18 screenshots show no difference in shapes and effects; hair, cloth and chains are too
+small at this camera to judge. One old-rule shot of level 2 (70 s) shows the chest as a white shape with the chest's
+outline: most likely the game's own flash. The audio counter has 16-24 underruns in every log, P1b too; all of them are
+from the start and the counter does not move during play. Sampled runs (levels 0 / 2): new 59.9 / 56.0 fps, old
+59.7 / 50.4.
 
 P1 passes its gate. P1b passes its gate: no broken sprite in the screenshots, no crash. In the P1b series P1 ran again
 and gave 56.9 / 56.6, 45.9 / 46.2 and 59.9 / 59.8 fps. **60 fps is not reached on level 2** (level 0 is near it).
@@ -345,6 +361,9 @@ W (mean `sum` of the `busy/frame` lines in the counted part), mean of two runs:
 | P1: frame ms / W core-ms | 17.6 / 48.8 | 21.7 / 60.5 | 16.7 / 43.4 |
 | P1b: frame ms / W core-ms | 16.9 / 46.1 | 19.9 / 55.5 | 16.7 / 40.2 |
 | of W, P1b: GPU thread / main / four job workers / small threads | 6.5 / 1.8 / 25.0 / 12.9 | 6.7 / 2.0 / 34.0 / 12.8 | 5.6 / 1.7 / 21.9 / 11.0 |
+| P1c, new rule: frame ms / W core-ms | 16.7 / 42.2 | 18.0 / 51.4 | 16.7 / 38.5 |
+| of W: GPU thread / main / four job workers / small threads | 6.4 / 1.8 / 21.5 / 12.6 | 6.8 / 2.1 / 29.9 / 12.8 | 5.7 / 1.7 / 20.1 / 11.0 |
+| P1c, old rule: frame ms / W core-ms | 16.7 / 45.8 | 19.9 / 55.3 | 16.7 / 40.4 |
 
 The packer change took its W from the small threads (17.4 to 12.8 on level 2). On level 2, 4.7 core-ms less gave a
 frame 1.8 ms shorter (0.38 ms for 1 core-ms). Level 2 still needs 3.2 ms: about 8.5 core-ms at that rate, and more to
@@ -359,3 +378,39 @@ keep 97 % of the frames under 16.7 ms.
   On level 0 (P0) 35 % were in the five guest stores, 22 % in the loads and the loop top, 18 % in the normal math.
 - **H10.** `AllocRange`: 0.45 ms a frame, 470-580 us a call.
 - **H3.** Type-0 packets: about 35 % write one register; 10.2-10.8 registers a packet.
+
+### 4.3 Level 2 after H13: plan and package A
+
+**Target.** 97 % of the frames of level 2 at or under 16.7 ms. P1c gives 90.4-92.0 %. About 2 ms of frame must go, and
+the 10 ms convoys must go.
+
+**Two causes found in the P1c traces (197 frames of level 2):**
+- Convoys: 7 groups, 7.9-10.1 ms each. A worker holds the guest lock `0x8291CF88` (`sub_82615358`) and walks the page
+  table in `BaseHeap::AllocRange`. The scheduler takes it off the core for a 10 ms slice. The other workers spin.
+- Draw tail: batch 0 of the draw pass starts last and ends last in 197 of 197 frames. Its first item is the strip mesh
+  `sub_823BD910`, about 1.05 ms. The tail is 1.57 ms.
+
+| package | content | gain, level 2 (calculated) | gate |
+|---|---|---|---|
+| A1 | native spin lock; free-page search over a bitmap | -0.45 ms, convoys gone | at most 1 convoy group in 197 frames, 3 runs; `AllocRange` under 0.1 ms a call; no hang |
+| A2 | batch 0 of the draw pass first | -0.85 ms | draw tail under 0.5 ms; level 0 not slower; same picture |
+| B | H1 natives | -0.2 ms | W down 0.4 or more |
+| C | native draw work: jelly constants, sprite texture key, strip colours once a row | -0.75 ms | draw pass down 1.2 core-ms; same picture |
+| D | H7, only if A + B + C stays under 98 % | -0.25 ms | W down 0.5 or more |
+
+Gate for A1 + A2 together: level 2 at 97 % or more in two runs, mean 16.8 ms or less, longest frame 35 ms or less
+(target). Stop and measure before B.
+
+**Package A, code and review (not yet on the console).** `3d3c1cb` (lock, batch order), `76884bd` (bitmap). Off files:
+`slowlock`, `oldorder`, `oldpages`; `checkpages` compares both page searches. Tests: hook differential test on aarch64,
+lock test with 4 threads, 1.8 million page searches against the SDK loop. An Opus review found no proven defect.
+Open points:
+- With batch 0 first, two sprites of one layer with the same depth can swap. Most object sprites get their own depth
+  from the object slot; a few classes use a constant. Compare screenshots with and without `oldorder`.
+- The yield stage of the lock does not give core 0 to a lower-priority owner: the main thread could spin about 0.5 ms.
+  Nothing shows that the main thread takes this lock.
+- A second run of `sdk-edits.py` on an already edited SDK prints one more "anchor not found" warning (section 44 sits
+  inside an older edit). Harmless unless `STRICT=1`.
+
+**Decisions of the owner, open.** What "stable 60" means (recommended: 98 % of the frames); one final run at the stock
+memory clock; what to give up if the sum stays short (visual shortcuts, about 96 %, or higher clocks on level 2).
