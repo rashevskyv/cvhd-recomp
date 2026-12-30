@@ -55,6 +55,9 @@
 extern "C" volatile unsigned rex_nx_swaps;     // switch_nx.cpp: the busy/frame line divides by it
 extern "C" volatile double rex_nx_main_busy_ms;  // switch_nx.cpp: the main thread's busy ms per frame
 extern "C" void rex_nx_waited_add(unsigned long long ticks);  // switch_nx.cpp: the busy/frame line
+#ifdef __SWITCH__
+#include "../../switch/host/include/rex/nx_trace.h"
+#endif
 #include "../../switch/host/include/rex/nx_menu.h"  // switch/host/nx_menu.cpp: the settings and the overlay the present pass draws
 #ifndef CVHD_DK_GL
 #include "../../switch/host/include/rex/frame_recorder.h"  // switch/host/frame_recorder.cpp: RECORD 5 SEC
@@ -959,6 +962,9 @@ class Deko3dCommandProcessor : public CommandProcessor {
   }
 
   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width, uint32_t frontbuffer_height) override {
+#ifdef __SWITCH__
+    NxTraceSpan nx_trace_span(kNxCpSwap, 0);
+#endif
     if (Skipping()) {
       swaps_++;  // nothing was recorded: the frame is just counted
       if (swaps_ % 60 == 0) {

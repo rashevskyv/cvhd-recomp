@@ -27,9 +27,10 @@ struct NxBenchRequest {
   long long written = 0;  // "@<unix time>": the game wrote it for its next run; 0 = a person or the launcher did
   int stages[16] = {};    // suffixes
   int count = 0;
+  bool lateflip = false, yield0 = false;  // A/B words (nx_trace.h), for every stage of the list
 };
 
-// "<seconds> [@time] <stage> <stage> ...", for example "90 0 1 2 5 7 8". No stage = stage 0.
+// "<seconds> [@time] [lateflip] [yield0] <stage> <stage> ...", for example "90 0 1 2 5 7 8". No stage = stage 0.
 inline bool NxBenchParse(const char* line, NxBenchRequest& r) {
   r = NxBenchRequest{};
   char* p = nullptr;
@@ -38,6 +39,14 @@ inline bool NxBenchParse(const char* line, NxBenchRequest& r) {
   while (*p) {
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
     if (!*p) break;
+    const size_t word = std::strcspn(p, " \t\r\n");
+    const bool lateflip = word == 8 && !std::strncmp(p, "lateflip", 8), yield0 = word == 6 && !std::strncmp(p, "yield0", 6);
+    if (lateflip || yield0) {
+      r.lateflip |= lateflip;
+      r.yield0 |= yield0;
+      p += word;
+      continue;
+    }
     const bool stamp = *p == '@';
     char* end = nullptr;
     const long long v = std::strtoll(p + stamp, &end, 10);
@@ -65,7 +74,8 @@ inline int NxBenchIndex(int suffix) {
 // The request for the runs after this one; false = this was the last stage.
 inline bool NxBenchRest(const NxBenchRequest& r, long long now, char* out, size_t size) {
   if (r.count < 2) return false;
-  int n = std::snprintf(out, size, "%u @%lld", r.seconds, now);
+  int n = std::snprintf(out, size, "%u @%lld%s%s", r.seconds, now, r.lateflip ? " lateflip" : "",
+                        r.yield0 ? " yield0" : "");
   for (int i = 1; i < r.count; i++) n += std::snprintf(out + n, size - n, " %d", r.stages[i]);
   return true;
 }

@@ -12,6 +12,10 @@ int main() {
   assert(NxBenchParse(rest, r) && r.written == 1000 && r.count == 5 && r.stages[0] == 1);
   assert(NxBenchParse("60", r) && r.count == 1 && r.stages[0] == 0 && !NxBenchRest(r, 1, rest, sizeof(rest)));
   assert(!NxBenchParse("", r) && !NxBenchParse("x", r) && !NxBenchParse("90 3", r) && !NxBenchParse("90 a", r));
+  assert(NxBenchParse("90 lateflip yield0 0 1", r) && r.lateflip && r.yield0 && r.count == 2);
+  assert(NxBenchRest(r, 1000, rest, sizeof(rest)) && !std::strcmp(rest, "90 @1000 lateflip yield0 1"));
+  assert(NxBenchParse(rest, r) && r.lateflip && r.yield0 && r.count == 1 && r.stages[0] == 1);
+  assert(NxBenchParse("90 0", r) && !r.lateflip && !r.yield0 && !NxBenchParse("90 yield 0", r));
   assert(NxBenchIndex(0) == 0 && NxBenchIndex(5) == 3 && NxBenchIndex(8) == 5);
 
   // page 40 from the top: four downs, then A

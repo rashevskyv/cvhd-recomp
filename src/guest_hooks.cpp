@@ -8,6 +8,7 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #include "cvhd_pch.h"  // REX_LOAD_* / REX_STORE_*: the generated code's accessors (address fold, dirty mark)
+#include "../switch/host/include/rex/nx_trace.h"
 #else
 #include <rex/cvar.h>
 #include <thread>
@@ -30,6 +31,7 @@ extern "C" void sub_8263D048(PPCContext& __restrict ctx, uint8_t* base) {
 #ifdef __SWITCH__
   g_bench_base = base;
   const uint64_t t0 = armGetSystemTick();
+  NxTraceSpan nx_trace_span(kNxRingWait, 0);
   svcSleepThread(20000);
   rex_nx_waited_add(armGetSystemTick() - t0);  // a wait, not work
 #else
@@ -37,6 +39,33 @@ extern "C" void sub_8263D048(PPCContext& __restrict ctx, uint8_t* base) {
 #endif
   __imp__sub_8263D048(ctx, base);
 }
+
+#ifdef __SWITCH__
+// The frame-chain trace: one job of the guest's job system (executed here by a worker or by its submitter; r5 = the
+// job, [[r5]] its object, slot 1 of the object's table the function).
+extern "C" void __imp__sub_82607D20(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82607D20(PPCContext& __restrict ctx, uint8_t* base) {
+  uint32_t fn = 0;
+  if (rex_nx_trace_on && ctx.r5.u32) {
+    const uint32_t object = REX_LOAD_U32(ctx.r5.u32);
+    if (object) fn = REX_LOAD_U32(REX_LOAD_U32(object) + 4);
+  }
+  NxTraceSpan nx_trace_span(kNxJob, fn);
+  __imp__sub_82607D20(ctx, base);
+}
+
+// The D3D flip callback the guest's Swap queues into the ring. r3 = front buffer | interval << 8 | threshold: a frame
+// that misses its vblank flips at once only while the elapsed part of the refresh, in percent, is at most the
+// threshold, else at the next vblank (the command thread waits in WAIT_REG_MEM until then). The game passes 0; the
+// bench word "lateflip" makes it 100, so a late frame flips at once (no tearing: the
+// host presents with its own swapchain, an early frame still waits for its vblank).
+extern "C" void __imp__sub_82644538(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82644538(PPCContext& __restrict ctx, uint8_t* base) {
+  if (rex_nx_trace_on) rex_nx_trace_point(kNxFlip, ctx.r3.u32);
+  if (rex_nx_ab_lateflip && (ctx.r3.u32 & 0xF00) && !(ctx.r3.u32 & 0xFF)) ctx.r3.u64 = ctx.r3.u32 | 100;
+  __imp__sub_82644538(ctx, base);
+}
+#endif
 
 // Subweapon / spell experience (issue #4). sub_8245D008(attacker, category, index) gives the points of one hit and is the
 // only writer of the save's experience table (save + 4120 + (player * 50 + index + 2446) * 4, capped at 99999); the level

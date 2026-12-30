@@ -378,6 +378,7 @@ reps = [
      'extern "C" volatile unsigned long long rex_nx_wait_spin_ns, rex_nx_wait_spin_hits, rex_nx_wait_spin_misses;  // switch_nx.cpp' + NL +
      'extern "C" volatile int rex_nx_waitprof;  // switch_nx.cpp: the file sdmc:/switch/cvhd/prof' + NL +
      'extern "C" void rex_nx_waited_add(unsigned long long ticks);  // switch_nx.cpp: per-thread waited ticks' + NL +
+     '#include <rex/nx_trace.h>' + NL +
      # Wait profile: per (wait object, thread) the time blocked in PosixConditionBase::Wait, and per
      # (object, thread) the signals; printed every 2 s by switch_nx.cpp (console 0.144: every thread sat in
      # a condition-variable wait at 3-16% CPU, this names the object and who signals it).
@@ -441,9 +442,11 @@ reps = [
     ('void Sleep(std::chrono::microseconds duration) {' + NL + '  timespec rqtp = DurationToTimeSpec(duration);' + NL,
      'void Sleep(std::chrono::microseconds duration) {' + NL +
      '  struct SleepScope { const uint64_t t0 = armGetSystemTick(); ~SleepScope() { rex_nx_waited_add(armGetSystemTick() - t0); } } nx_sleep_scope;' + NL +
+     '  NxTraceSpan nx_trace_span(kNxSleep, uint32_t(duration.count()));' + NL +
      '  timespec rqtp = DurationToTimeSpec(duration);' + NL),
     ('  WaitResult Wait(std::chrono::milliseconds timeout) {' + NL + '    bool executed;' + NL,
-     '  WaitResult Wait(std::chrono::milliseconds timeout) {' + NL + '    nxprof::WaitScope nx_wait_scope(this);' + NL + '    bool executed;' + NL),
+     '  WaitResult Wait(std::chrono::milliseconds timeout) {' + NL + '    nxprof::WaitScope nx_wait_scope(this);' + NL +
+     '    NxTraceSpan nx_trace_span(kNxWait, uint32_t(uintptr_t(this)));' + NL + '    bool executed;' + NL),
     # WaitMultiple polled every 1 ms (try-lock all handles, check, sleep): on Horizon that cost the
     # audio worker half a core and every multi-object wait of the guest the same (console 0.65).
     # A multi-waiter registers on each of its handles and sleeps on its own condition variable; a signal
@@ -454,13 +457,14 @@ reps = [
     # 7ea4bde, same author.) The sleep is capped at 20 ms (the counter rex_nx_multi_timeouts counts the cap).
     ('  virtual void* native_handle() const {' + NL + '    return const_cast<std::condition_variable&>(cond_).native_handle();' + NL + '  }' + NL,
      '  virtual void* native_handle() const {' + NL + '    return const_cast<std::condition_variable&>(cond_).native_handle();' + NL + '  }' + NL +
-     '  struct MultiWaiter {' + NL + '    std::mutex m;' + NL + '    std::condition_variable cv;' + NL + '    std::atomic<bool> woken{false};' + NL + '  };' + NL +
+     '  struct MultiWaiter {' + NL + '    std::mutex m;' + NL + '    std::condition_variable cv;' + NL + '    std::atomic<bool> woken{false};' + NL + '    std::atomic<uint32_t> by{0};  // the handle that signalled, for the trace' + NL + '  };' + NL +
      '  std::vector<MultiWaiter*> multi_waiters_;  // guarded by mutex_' + NL +
      '  // With mutex_ held, after the state changed: wake the multi-waiters of this handle.' + NL +
      '  void NotifyMulti() {' + NL +
      '    nxprof::RecordSignal(this);' + NL +
+     '    if (rex_nx_trace_on) rex_nx_trace_point(kNxSignal, uint32_t(uintptr_t(this)));' + NL +
      '    for (MultiWaiter* w : multi_waiters_) {' + NL +
-     '      std::lock_guard<std::mutex> lock(w->m);' + NL + '      w->woken = true;' + NL + '      w->cv.notify_one();' + NL + '    }' + NL + '  }' + NL +
+     '      std::lock_guard<std::mutex> lock(w->m);' + NL + '      w->by = uint32_t(uintptr_t(this));' + NL + '      w->woken = true;' + NL + '      w->cv.notify_one();' + NL + '    }' + NL + '  }' + NL +
      '  // Sleep until one of the handles signals (or wait_time): registered on each, checked at registration.' + NL +
      '  // Returns false when the wait ended by the time limit.' + NL +
      '  static bool MultiWaitOn(const std::vector<PosixConditionBase*>& handles, std::chrono::microseconds wait_time) {' + NL +
@@ -470,10 +474,11 @@ reps = [
      '      h->multi_waiters_.push_back(&waiter);' + NL +
      '      if (h->signaled()) waiter.woken = true;' + NL + '    }' + NL +
      '    bool woken;' + NL +
-     '    {' + NL + '      const uint64_t t0 = armGetSystemTick();' + NL +
+     '    {' + NL + '      NxTraceSpan nx_trace_span(kNxMultiWait, 0);' + NL + '      const uint64_t t0 = armGetSystemTick();' + NL +
      '      std::unique_lock<std::mutex> lock(waiter.m);' + NL +
      '      woken = waiter.cv.wait_for(lock, wait_time, [&] { return waiter.woken.load(); });' + NL +
-     '      rex_nx_waited_add(armGetSystemTick() - t0);  // the busy/frame line' + NL + '    }' + NL +
+     '      rex_nx_waited_add(armGetSystemTick() - t0);  // the busy/frame line' + NL +
+     '      nx_trace_span.r.obj = waiter.by;' + NL + '    }' + NL +
      '    for (PosixConditionBase* h : handles) {' + NL +
      '      std::lock_guard<std::mutex> lock(h->mutex_);' + NL +
      '      auto& v = h->multi_waiters_;' + NL +
@@ -2090,3 +2095,46 @@ edit('src/audio/xma_decoder.cpp', [(kick_old, kick_new)])
 if kick_new not in open(os.path.join(SDK, 'src/audio/xma_decoder.cpp'), encoding='utf-8').read():
     raise SystemExit('xma_decoder.cpp: anchor not found: inline decode + work_event_->Set() of the kick')
 print('changed (37):', *changed, sep=NL + '  ')
+
+# --- 38. Frame-chain trace of a bench run (switch/host/include/rex/nx_trace.h) and the A/B word "yield0". Every insert
+# stays outside the text of the edits above, so that a second run finds them as they were. -----------------------------
+def nx_trace_include(rel):
+    text = open(os.path.join(SDK, rel), encoding='utf-8').read()
+    line = '#ifdef __SWITCH__' + NL + '#include <rex/nx_trace.h>' + NL + '#endif' + NL
+    if line not in text:
+        write(rel, line + text)
+
+
+def nx_guard(line):
+    return '#ifdef __SWITCH__' + NL + line + NL + '#endif' + NL
+
+
+def nx_insert(rel, old, new):
+    edit(rel, [(old, new)])
+    if new not in open(os.path.join(SDK, rel), encoding='utf-8').read():
+        raise SystemExit(rel + ': anchor not found: ' + old[:60])
+    nx_trace_include(rel)
+
+
+nx_insert('src/kernel/xboxkrnl/xboxkrnl_video.cpp',
+          '  namespace xenos = rex::graphics::xenos;' + NL + NL + '  xenos::xe_gpu_texture_fetch_t gpu_fetch;' + NL,
+          '  namespace xenos = rex::graphics::xenos;' + NL + NL + nx_guard('  rex_nx_trace_point(kNxGuestSwap, 0);') +
+          '  xenos::xe_gpu_texture_fetch_t gpu_fetch;' + NL)
+nx_insert('src/graphics/graphics_system.cpp',
+          '  thread->SetActiveCpu(cpu);' + NL,
+          '  thread->SetActiveCpu(cpu);' + NL + nx_guard('  NxTraceSpan nx_trace_span(kNxVblank, source);'))
+nx_insert('src/graphics/command_processor.cpp',
+          '  uint32_t wait = reader->ReadAndSwap<uint32_t>();' + NL,
+          '  uint32_t wait = reader->ReadAndSwap<uint32_t>();' + NL +
+          nx_guard('  NxTraceSpan nx_trace_span(kNxRegWait, poll_reg_addr);'))
+# "yield0": the SDK means "Sleep(0) of a below-normal thread sleeps 100 us, others yield", but priority_ is the raw guest
+# increment and kBelowNormal is 8 off Windows (-1 there), so every guest Sleep(0) sleeps.
+nx_insert('src/system/xthread.cpp',
+          '      if (priority_ <= rex::thread::ThreadPriority::kBelowNormal) {' + NL,
+          '#ifdef __SWITCH__' + NL +
+          '      if (priority_ <= (rex_nx_ab_yield0 ? -1 : int(rex::thread::ThreadPriority::kBelowNormal))) {' + NL +
+          '#else' + NL + '      if (priority_ <= rex::thread::ThreadPriority::kBelowNormal) {' + NL + '#endif' + NL)
+# A yield is a poll as well: without its record the idle workers of a "yield0" run look like work in the trace.
+nx_insert('src/system/xthread.cpp', '        rex::thread::MaybeYield();' + NL,
+          nx_guard('        NxTraceSpan nx_trace_span(kNxSleep, 0);') + '        rex::thread::MaybeYield();' + NL)
+print('changed (38):', *changed, sep=NL + '  ')

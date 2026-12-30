@@ -157,6 +157,7 @@ if(NINTENDO_SWITCH)
     set(CVHD_SWITCH_HOST "${CMAKE_CURRENT_SOURCE_DIR}/switch/host")
     target_sources(cvhd PRIVATE
         ${CVHD_SWITCH_HOST}/switch_nx.cpp
+        ${CVHD_SWITCH_HOST}/nx_trace.cpp
         ${CVHD_SWITCH_HOST}/nx_menu.cpp
         ${CVHD_SWITCH_HOST}/nx_glyphs.cpp
         ${CVHD_SWITCH_HOST}/frame_recorder.cpp

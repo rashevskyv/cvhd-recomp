@@ -11,6 +11,7 @@
 #include <rex/logging.h>
 #include <rex/nx_bench.h>
 #include <rex/nx_menu.h>
+#include <rex/nx_trace.h>
 
 extern "C" void rex_nx_quick_exit(const char* why);  // switch_nx.cpp: ends the process
 extern "C" volatile unsigned rex_nx_swaps;           // switch_nx.cpp: frames presented
@@ -136,12 +137,15 @@ void BenchLoad() {
     return;
   }
   g_bench.on = true;
+  rex_nx_ab_lateflip = g_bench.request.lateflip;
+  rex_nx_ab_yield0 = g_bench.request.yield0;
   g_bench.start_ms = NowMs();
   g_bench.polled_ms = g_bench.start_ms;
   g_bench.sampling = R_SUCCEEDED(threadCreate(&g_bench.sampler, BenchSample, nullptr, nullptr, 0x10000, 0x2C, -2)) &&
                      R_SUCCEEDED(threadStart(&g_bench.sampler));
-  std::printf("[nx] bench: on, stage %d for %u s, %d stage(s) in the list, sampler %s\n", g_bench.request.stages[0],
-              g_bench.request.seconds, g_bench.request.count, g_bench.sampling ? "on" : "FAILED");
+  std::printf("[nx] bench: on, stage %d for %u s, %d stage(s) in the list, sampler %s, lateflip %d, yield0 %d\n",
+              g_bench.request.stages[0], g_bench.request.seconds, g_bench.request.count,
+              g_bench.sampling ? "on" : "FAILED", rex_nx_ab_lateflip, rex_nx_ab_yield0);
   std::fflush(stdout);
 }
 
@@ -164,6 +168,9 @@ void BenchEnd(bool ran) {
                 stage, s > 0 ? g_bench.frames / s : 0.0, 100.0 * g_bench.le17 / n, 100.0 * g_bench.le34 / n,
                 g_bench.longest_us / 1000, g_bench.frames, s);
   }
+  char trace[64];
+  std::snprintf(trace, sizeof(trace), "sdmc:/switch/cvhd/frame_chain_%d.bin", stage);
+  rex_nx_trace_write(trace);
   BenchWriteRest();
   std::fflush(stdout);
   rex_nx_quick_exit("the bench is over");
@@ -199,6 +206,7 @@ uint16_t BenchPad(int16_t* lx) {
       return 0;
     }
     g_bench.measure = in > kWarmupMs;
+    if (in > kWarmupMs + g_bench.request.seconds * 500ull) rex_nx_trace_arm(200);  // once, mid-run
     // Every 6 s: a walk of 2.5 s with a jump (two to the right, one back), then blows; blows on the walk too.
     const uint64_t t = in % 6000;
     const uint16_t blow = (in / 150) % 2 ? X_INPUT_GAMEPAD_X : 0;
