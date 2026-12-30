@@ -2203,3 +2203,12 @@ nx_must('src/system/xmemory.cpp', _alloc,
         '  } nx_alloc_clock;' + NL + '#endif' + NL + NL + '  alignment = rex::round_up(alignment, page_size_);' + NL)
 nx_declare('src/system/xmemory.cpp', 'rex_nx_alloc_calls, rex_nx_alloc_ticks')
 print('changed (41):', *changed, sep=NL + '  ')
+
+# --- 42. Type-0 packets that write consecutive registers go through the bulk write, as the type-3 ones do (one virtual
+# call a ring span, not one a dword; the deko3d backend copies a plain range straight into the register file). ---------
+_loop = ('  for (uint32_t m = 0; m < count; m++) {' + NL +
+         '    uint32_t reg_data = reader->ReadAndSwap<uint32_t>();' + NL)
+nx_must('src/graphics/command_processor.cpp', _loop,
+        '  if (!write_one_reg) {' + NL + '    WriteRegisterRangeFromRing(reader, base_index, count);' + NL +
+        '    return true;' + NL + '  }' + NL + _loop)
+print('changed (42):', *changed, sep=NL + '  ')

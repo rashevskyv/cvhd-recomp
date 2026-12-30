@@ -49,6 +49,7 @@
 #include <rex/string/buffer.h>
 #include <rex/system/gpu_plugin.h>
 
+#include "gpu_fast_paths.h"
 #include "ucode_hash.h"
 #include "untile_fast.h"
 
@@ -217,6 +218,7 @@ class DkShaderObj : public Shader {
   // The texture bindings a draw resolves: the last one of each fetch slot (LoadShader). The deko3d binding id is the
   // fetch slot, so every earlier binding of a slot was overwritten before the draw.
   std::vector<uint16_t> slot_bindings;
+  std::vector<::cvhd::ConstRun> const_runs;  // the float constants it reads (CopyConstantSpan)
 };
 
 struct SysConstants {
@@ -538,6 +540,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     DkShaderObj* shader = new DkShaderObj(shader_type, hash, host_address, dword_count);
     string::StringBuffer disasm;
     shader->AnalyzeUcode(disasm);
+    shader->const_runs = ::cvhd::BuildConstRuns(shader->constant_register_map().float_bitmap);
     const auto& tbs = shader->texture_bindings();
     for (size_t i = 0; i < tbs.size(); i++) {
       bool later = false;
@@ -1357,21 +1360,25 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (index < XE_GPU_REG_SHADER_CONSTANT_256_X) vs_consts_dirty_ = true;
     else if (index <= XE_GPU_REG_SHADER_CONSTANT_511_W) ps_consts_dirty_ = true;
   }
-  // SET_CONSTANT / LOAD_ALU_CONSTANT write the shader constants (float 0x4000-0x47FF, fetch 0x4800-0x48FF, bool and
-  // loop 0x4900-0x4927) a dword at a time through the virtual WriteRegister (a bounds check, a register-info lookup,
-  // the scratch/COHER/LUT switch each): the game writes constants before nearly every draw, ~80,000 dwords a frame
-  // (Eden 0.218: the command thread's non-draw work was ~6 ms per frame). None of those registers is special, so a
-  // range inside them is copied straight into the register file (byte-swapped) with one dirty mark.
+  // The bulk writes (SET_CONSTANT, LOAD_ALU_CONSTANT and, by sdk-edits.py, the type-0 packets) would go a dword at a
+  // time through the virtual WriteRegister (a bounds check, the scratch/COHER/LUT switch each): ~80,000 dwords of
+  // constants a frame (Eden 0.218: the command thread's non-draw work was ~6 ms per frame). A range without a register
+  // that does more than store is copied straight into the register file (byte-swapped) with one dirty mark per block.
   void WriteRegistersFromMem(uint32_t start_index, uint32_t* base, uint32_t num_registers) override {
-    const uint32_t end = start_index + num_registers;
-    if (start_index >= XE_GPU_REG_SHADER_CONSTANT_000_X && end <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31 + 1 && num_registers) {
-      uint32_t* dst = &register_file_->values[start_index];
-      for (uint32_t i = 0; i < num_registers; ++i) dst[i] = rex::memory::load_and_swap<uint32_t>(base + i);
-      if (start_index < XE_GPU_REG_SHADER_CONSTANT_256_X) vs_consts_dirty_ = true;
-      if (end > XE_GPU_REG_SHADER_CONSTANT_256_X && start_index <= XE_GPU_REG_SHADER_CONSTANT_511_W) ps_consts_dirty_ = true;
+    static_assert(::cvhd::kSpecialRegisters[0].first == XE_GPU_REG_SCRATCH_REG0 &&
+                  ::cvhd::kSpecialRegisters[0].last == XE_GPU_REG_SCRATCH_REG7 &&
+                  ::cvhd::kSpecialRegisters[1].first == XE_GPU_REG_COHER_STATUS_HOST &&
+                  ::cvhd::kSpecialRegisters[2].first == XE_GPU_REG_DC_LUT_RW_INDEX &&
+                  ::cvhd::kSpecialRegisters[2].last == XE_GPU_REG_DC_LUT_30_COLOR);
+    if (!::cvhd::PlainRegisterRange(start_index, num_registers, RegisterFile::kRegisterCount)) {
+      CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
       return;
     }
-    CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
+    const uint32_t end = start_index + num_registers;
+    uint32_t* dst = &register_file_->values[start_index];
+    for (uint32_t i = 0; i < num_registers; ++i) dst[i] = rex::memory::load_and_swap<uint32_t>(base + i);
+    if (start_index < XE_GPU_REG_SHADER_CONSTANT_256_X && end > XE_GPU_REG_SHADER_CONSTANT_000_X) vs_consts_dirty_ = true;
+    if (start_index <= XE_GPU_REG_SHADER_CONSTANT_511_W && end > XE_GPU_REG_SHADER_CONSTANT_256_X) ps_consts_dirty_ = true;
   }
 
   // ----- dirty pages ----------------------------------------------------------------------------
@@ -1918,16 +1925,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (!shader) { std::memcpy(dst, src, 4096); return; }
     // Each run of consecutive registers the shader reads (the sprite pixel shader reads c3-c4 and c254-c255: one
     // span from the lowest to the highest was still 4 KB).
-    const auto& map = shader->constant_register_map();
-    int run = -1;
-    for (int i = 0; i <= 256; i++) {
-      const bool used = i < 256 && (map.float_bitmap[i >> 6] >> (i & 63)) & 1;
-      if (used && run < 0) run = i;
-      if (!used && run >= 0) {
-        std::memcpy(dst + run * 16, src + run * 4, size_t(i - run) * 16);
-        run = -1;
-      }
-    }
+    for (const ::cvhd::ConstRun& run : shader->const_runs)
+      std::memcpy(dst + run.start * 16, src + run.start * 4, size_t(run.count) * 16);
   }
 
   bool BindUniforms(Frame& f, DkShaderObj* vs, DkShaderObj* ps, const draw_util::ViewportInfo& vi, const RegisterFile& regs) {
