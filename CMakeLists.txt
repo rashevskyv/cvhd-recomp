@@ -39,9 +39,9 @@ if(NINTENDO_SWITCH)
                         "$<$<COMPILE_LANGUAGE:C,CXX>:${REXGLUE_SWITCH_INCLUDE_DIR}/switch_compat.h>")
     include_directories(${REXGLUE_SWITCH_INCLUDE_DIR})
     # For the guest code (tools/nx_fast_codegen.py): guest memory is read at every width, so no strict aliasing with
-    # plain loads; no fused multiply-add where the PowerPC code has two instructions; GCC 16.1's early register
-    # allocator broke NEON vperm lookups at -O3 in the TMNT port.
-    add_compile_options(-ffp-contract=off -fno-strict-aliasing -mearly-ra=none)
+    # plain loads; GCC 16.1's early register allocator broke NEON vperm lookups at -O3 in the TMNT port.
+    # No -ffp-contract=off (TMNT has it): the codegen writes vmaddfp as mul + add, and only GCC's contraction fuses it.
+    add_compile_options(-fno-strict-aliasing -mearly-ra=none)
     option(CVHD_KEEP_VOLATILE "Guest loads stay volatile (rex/nx_guest_mem.h), to compare" OFF)
     if(CVHD_KEEP_VOLATILE)
         add_compile_definitions(CVHD_KEEP_VOLATILE)
