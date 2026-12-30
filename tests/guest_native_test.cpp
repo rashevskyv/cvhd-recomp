@@ -90,6 +90,12 @@ extern "C" void __imp__sub_824D3CB8(PPCContext& __restrict, uint8_t*);
 extern "C" void __imp__sub_825FF700(PPCContext& __restrict, uint8_t*);
 extern "C" void __imp__sub_825FFA78(PPCContext& __restrict, uint8_t*);
 extern "C" void __imp__sub_8261B130(PPCContext& __restrict, uint8_t*);
+extern "C" void __imp__sub_82607140(PPCContext& __restrict, uint8_t*);  // cvhd_recomp.116.o
+extern "C" void __imp__sub_82615358(PPCContext& __restrict, uint8_t*);  // cvhd_recomp.108.o
+#define orig_82607140 __imp__sub_82607140
+#define orig_82615358 __imp__sub_82615358
+#define sub_82607140 native_82607140
+#define sub_82615358 native_82615358
 #define orig_824D3CB8 __imp__sub_824D3CB8
 #define orig_825FF700 __imp__sub_825FF700
 #define orig_825FFA78 __imp__sub_825FFA78
@@ -101,6 +107,19 @@ extern "C" void __imp__sub_8261B130(PPCContext& __restrict, uint8_t*);
 #else
 #include "guest_orig.inc"
 extern "C" void __imp__sub_8261B130(PPCContext& __restrict ctx, uint8_t* base) { orig_8261B130(ctx, base); }
+#endif
+// the job hooks of guest_hooks.cpp: the switches, and the two OS calls of the lock's waiter (never made here)
+#include "../switch/host/include/rex/nx_guest_lock.h"
+extern "C" {
+int rex_nx_fast_lock = 1, rex_nx_batch0_first = 1;
+}
+#ifdef __SWITCH__
+extern "C" void rex_nx_waited_add(unsigned long long) {}
+void svcSleepThread(s64) {}
+#endif
+#ifndef SHIPPED
+extern "C" void __imp__sub_82607140(PPCContext& __restrict ctx, uint8_t* base) { orig_82607140(ctx, base); }
+extern "C" void __imp__sub_82615358(PPCContext& __restrict ctx, uint8_t* base) { orig_82615358(ctx, base); }
 #endif
 // the window here is outside the physical arena, so the dirty mark of the packer is recorded, not compared
 static uint32_t g_mark_at, g_mark_len;
@@ -301,12 +320,79 @@ static void reset() {
   for (uint32_t i = 0; i < 0x200; i += 4) put(start, kStack - 0x100 + i, rnd());
 }
 
+static uint32_t get(const uint8_t* mem, uint32_t guest) {
+  uint32_t be;
+  std::memcpy(&be, mem + (guest - kBase), 4);
+  return __builtin_bswap32(be);
+}
+
+// The job hooks. A job struct of the guest's job system, its items and the worker's TLS inside the window.
+constexpr uint32_t kJob = kBase + 0x200, kItems = kBase + 0x400, kJobObj = kBase + 0x2800, kVtable = kBase + 0x2840,
+                   kTlsPtr = kBase + 0x2900, kTls = kBase + 0x2A00, kDraw = 0x825BD850u;
+static void job_setup(uint32_t total, uint32_t chunk, uint32_t left, uint32_t object, uint32_t fn) {
+  put(start, kJob + 80, kItems), put(start, kJob + 84, left), put(start, kJob + 100, chunk), put(start, kJob + 104, total);
+  put(start, kItems, object), put(start, kJobObj, kVtable), put(start, kVtable + 4, fn);
+  put(start, kTlsPtr, kTls);
+  in.r3.u64 = kJob, in.r13.u64 = kTlsPtr;
+}
+
+static void check_job_hooks() {
+  static uint8_t seen[600];
+  for (int it = 0; it < 20000; it++) {
+    reset();
+    // the lock, free: any word of the window
+    in.r3.u64 = kBox + 4 * (rnd() % 64);
+    put(start, in.r3.u32, 0);
+    check("82615358", orig_82615358, sub_82615358, it);
+
+    // one claim, where the hook must leave the body's answer: switched off, another pass, no object, nothing left
+    const bool main_case = it % 3 == 0;  // level 2's draw pass: 481 items in batches of 16
+    const uint32_t total = main_case ? 481 : 1 + rnd() % 600;
+    const uint32_t chunk = main_case ? 16 : rnd() % 4 == 0 ? 1 : 1 + rnd() % 16;
+    const uint32_t batches = (total - 1) / chunk + 1;
+    rex_nx_batch0_first = it & 1;
+    job_setup(total, chunk, rnd() % (batches + 1), it % 7 ? kJobObj : 0, rex_nx_batch0_first ? 0x825BD7D0u : kDraw);
+    check("82607140", orig_82607140, sub_82607140, it);
+
+    // the draw pass with the switch on: every item once, batch 0 first, then N-1 ... 1
+    rex_nx_batch0_first = 1;
+    reset();
+    job_setup(total, chunk, batches, kJobObj, kDraw);
+    std::memcpy(arena, start, kSize);
+    std::memcpy(&ca, &in, sizeof(PPCContext));
+    std::memset(seen, 0, sizeof(seen));
+    uint32_t claims = 0, sum = 0;
+    for (; claims <= batches; claims++) {
+      ca.r3.u64 = kJob;
+      sub_82607140(ca, arena - kBase);
+      const uint32_t item = ca.r3.u32;
+      if (!item) break;
+      uint32_t first = (item - kItems) / 8, count = 1;
+      if (chunk != 1) {
+        if (item != kTls + 8 || get(arena, item) != 0x829032A0u || get(arena, item + 4) != kTls + 16) fail("span item", "82607140", it);
+        first = (get(arena, item + 8) - kItems) / 8, count = get(arena, item + 12);
+      }
+      if (first != (claims ? batches - claims : 0) * chunk) fail("batch order", "82607140", it);
+      for (uint32_t i = first; i < first + count && i < total; i++) seen[i]++;
+      sum += count;
+    }
+    if (claims != batches || sum != total) fail("batch count", "82607140", it);
+    for (uint32_t i = 0; i < total; i++)
+      if (seen[i] != 1) {
+        fail("an item not exactly once", "82607140", it);
+        break;
+      }
+  }
+  rex_nx_batch0_first = 1;
+}
+
 static int run() {
   static const uint32_t half[4] = {0x3F000000, 0x3F000000, 0x3F000000, 0x3F000000};
   for (uint32_t i = 0; i < kSize; i++) start[i] = uint8_t(rnd());
 #ifdef HAS_RULES
   check_rules_setup();
 #endif
+  check_job_hooks();
 
   for (int it = 0; it < 400000; it++) {
     reset();

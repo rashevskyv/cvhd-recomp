@@ -8,6 +8,7 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #include "cvhd_pch.h"  // REX_LOAD_* / REX_STORE_*: the generated code's accessors (address fold, dirty mark)
+#include "../switch/host/include/rex/nx_guest_lock.h"
 #include "../switch/host/include/rex/nx_trace.h"
 #else
 #include <rex/cvar.h>
@@ -219,6 +220,49 @@ extern "C" void sub_82593438(PPCContext& __restrict ctx, uint8_t* base) {
   }
   __imp__sub_82593438(ctx, base);
 }
+
+#ifdef __SWITCH__
+// BEGIN job hooks (tests/guest_native_test.py cuts this block out too)
+extern "C" int rex_nx_fast_lock, rex_nx_batch0_first;  // switch_nx.cpp, set once before the first guest thread
+
+// The game's spin lock, r3 = the word: rex/nx_guest_lock.h. r9 and r10 leave as the body leaves them (both 1).
+// File sdmc:/switch/cvhd/slowlock restores the game's loop.
+extern "C" void __imp__sub_82615358(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82615358(PPCContext& __restrict ctx, uint8_t* base) {
+  if (!rex_nx_fast_lock) return __imp__sub_82615358(ctx, base);
+  nx_guest_lock(reinterpret_cast<uint32_t*>(REX_RAW_STORE_ADDR(ctx.r3.u32)));
+  __atomic_thread_fence(__ATOMIC_ACQ_REL);
+  ctx.r9.u64 = 1, ctx.r10.u64 = 1;
+}
+
+// The job system's batch claim, r3 = the job: +80 items {object, argument}, +84 batches left, +100 batch size, +104
+// item count. It hands the batches out from the last to the first. In the draw pass batch 0 is the heaviest one (level
+// 2: it started last in 197 of 197 frames and ran alone), so there it goes first: 0, N-1 ... 1, each one still once.
+// File sdmc:/switch/cvhd/oldorder restores the game's order.
+extern "C" void __imp__sub_82607140(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82607140(PPCContext& __restrict ctx, uint8_t* base) {
+  const uint32_t job = ctx.r3.u32;
+  __imp__sub_82607140(ctx, base);
+  const uint32_t item = ctx.r3.u32;  // 0 = nothing left
+  if (!rex_nx_batch0_first || !item) return;
+  const uint32_t chunk = REX_LOAD_U32(job + 100), total = REX_LOAD_U32(job + 104);
+  if (!chunk || total <= chunk) return;  // one batch
+  const uint32_t items = REX_LOAD_U32(job + 80), object = REX_LOAD_U32(items);
+  if (!object || REX_LOAD_U32(REX_LOAD_U32(object) + 4) != 0x825BD850) return;  // the draw pass only
+  // batch size 1: r3 is the item itself; else it is the thread's span item {object, &{first item, count}}
+  const uint32_t first = chunk == 1 ? item : REX_LOAD_U32(item + 8);
+  const uint32_t batches = (total - 1) / chunk + 1, index = (first - items) / 8 / chunk;
+  if (index >= batches) return;
+  const uint32_t next = index + 1 == batches ? 0 : index + 1;
+  if (chunk == 1) {
+    ctx.r3.u64 = uint32_t(items + 8 * next);
+    return;
+  }
+  REX_STORE_U32(item + 8, items + 8 * chunk * next);
+  REX_STORE_U32(item + 12, total - chunk * next < chunk ? total - chunk * next : chunk);
+}
+// END job hooks
+#endif
 
 // BEGIN native leaf functions (tests/guest_native_test.py cuts this block out and compares it with the generated code)
 // Hot guest functions rewritten natively. Same memory writes (dead stack slots too) and same PPCContext on return as

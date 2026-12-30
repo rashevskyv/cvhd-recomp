@@ -76,6 +76,11 @@ extern volatile uint64_t rex_nx_flush_calls, rex_nx_flush_pages;
 // packets (single = one register, one-register = the same register count times) and the guest's page allocations.
 volatile uint64_t rex_nx_type0_packets = 0, rex_nx_type0_single = 0, rex_nx_type0_onereg = 0, rex_nx_type0_regs = 0;
 volatile uint64_t rex_nx_alloc_calls = 0, rex_nx_alloc_ticks = 0;
+// Level 2 fixes, each with a file that turns it off (read once in userAppInit, before the first guest thread):
+// the game's spin lock as a native lock (guest_hooks.cpp, file slowlock), batch 0 of the draw pass first (guest_hooks.cpp,
+// file oldorder), the free-page search over a bitmap (sdk-edits.py 44; file oldpages = the SDK's walk of the page
+// table, file checkpages = both, a line for every difference).
+int rex_nx_fast_lock = 1, rex_nx_batch0_first = 1, rex_nx_page_scan = 1;
 }
 
 namespace {
@@ -874,6 +879,13 @@ extern "C" void userAppInit(void) {
     if (access("sdmc:/switch/cvhd/fpcr", F_OK) == 0) rex_nx_fpcr_flush = (1u << 24) | (1u << 19);  // FZ, FZ16
     std::printf("[nx] FPCR flush switches: %s\n", rex_nx_fpcr_flush ? "on (sdmc:/switch/cvhd/fpcr)" : "off");
 #endif
+    rex_nx_fast_lock = access("sdmc:/switch/cvhd/slowlock", F_OK) != 0;
+    rex_nx_batch0_first = access("sdmc:/switch/cvhd/oldorder", F_OK) != 0;
+    if (access("sdmc:/switch/cvhd/oldpages", F_OK) == 0) rex_nx_page_scan = 0;
+    if (access("sdmc:/switch/cvhd/checkpages", F_OK) == 0) rex_nx_page_scan = 2;
+    std::printf("[nx] guest spin lock: %s, draw batch 0 first: %s, page search: %s\n", rex_nx_fast_lock ? "native" : "game's (slowlock)",
+                rex_nx_batch0_first ? "on" : "off (oldorder)",
+                rex_nx_page_scan == 1 ? "bitmap" : rex_nx_page_scan ? "both (checkpages)" : "SDK's (oldpages)");
     std::printf("[nx] recursive mutexes: %s (sdmc:/switch/cvhd/nospin restores libnx's)\n", rm_spin ? "spin then 20 us sleeps" : "libnx kernel hand-off");
     pinning = access("sdmc:/switch/cvhd/nopin", F_OK) != 0;
     guest_priorities = access("sdmc:/switch/cvhd/gameprio", F_OK) == 0;

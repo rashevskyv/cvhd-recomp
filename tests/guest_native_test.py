@@ -9,7 +9,7 @@ import pathlib
 import re
 import sys
 
-NAMES = ["824D3CB8", "825FF700", "825FFA78", "8261B130"]
+NAMES = ["824D3CB8", "825FF700", "825FFA78", "8261B130", "82607140", "82615358"]
 repo, generated, out = map(pathlib.Path, sys.argv[1:4])
 sources = [p.read_text() for p in generated.glob("*.cpp")]
 bodies = []
@@ -21,5 +21,6 @@ for name in NAMES:
     bodies.append("static void orig_%s(PPCContext& __restrict ctx, uint8_t* base) %s\n" % (name, body))
 (out / "guest_orig.inc").write_text("".join(bodies))
 hooks = (repo / "src" / "guest_hooks.cpp").read_text()
-block = hooks[hooks.index("// BEGIN native leaf functions"):hooks.index("// END native leaf functions")]
+block = "".join(hooks[hooks.index("// BEGIN " + b):hooks.index("// END " + b)]
+                for b in ("job hooks", "native leaf functions"))
 (out / "guest_native.inc").write_text(block)
