@@ -2161,4 +2161,10 @@ nx_cs('void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) 
 text = open(os.path.join(SDK, CS_CPP), encoding='utf-8').read()
 if '#include <rex/nx_cs.h>' not in text:
     write(CS_CPP, '#if defined(__SWITCH__) && !defined(__SWITCH2__)' + NL + '#include <rex/nx_cs.h>' + NL + '#endif' + NL + text)
-print('changed (39):', *changed, sep=NL + '  ')
+
+# --- 40. No register-name lookup on every GPU register write (Switch). WriteRegister looks the index up in a table of
+# thousands of cases only to log an unknown register at debug level; ~2% of the command thread's samples (0.336 prof).
+_info = ('  if (!regs.GetRegisterInfo(index)) {' + NL +
+         '    REXGPU_DEBUG("GPU: Write to unknown register ({:04X} = {:08X})", index, value);' + NL + '  }' + NL)
+edit('src/graphics/command_processor.cpp', [(_info, '#ifndef __SWITCH__' + NL + _info + '#endif' + NL)])
+print('changed (40):', *changed, sep=NL + '  ')
