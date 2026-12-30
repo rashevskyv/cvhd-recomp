@@ -233,6 +233,11 @@ Host critical sections cost 0.75 / 1.3 ms, but `nx_cs.h` already has the short p
 out). The way down is fewer locks: about 1600 `new`/`delete` pairs a frame take them, for example one per sprite in
 `sub_82472478` (296 a frame). Look at it again only if level 2 stays short after H7.
 
+`FlushDirtyPages` (`switch/host/memory_nx.cpp`; the Vulkan renderer of Switch 2, not deko3d) can lose a mark: the GPU
+thread clears a coarse byte while a guest thread marks the fine bytes of that region. Old code, found by the review of
+P1b, not reproduced. The one range mark of the packer makes such a hit cost a whole buffer instead of its last page.
+If Switch 2 shows old vertices, fix it there (rescan recent regions, as deko3d does), not in the packer.
+
 ### Corrected claims
 
 - `sub_825BF680` (2.4-2.8 ms, serial) is probably **not** mainly a memory copy. It looks like serial virtual calls
