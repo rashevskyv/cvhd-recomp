@@ -2160,5 +2160,5 @@ nx_cs('void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) 
       '    NxCsLeave(reinterpret_cast<X_RTL_CRITICAL_SECTION*>(cs.host_address()), cs.guest_address());' + NL + '    return;' + NL)
 text = open(os.path.join(SDK, CS_CPP), encoding='utf-8').read()
 if '#include <rex/nx_cs.h>' not in text:
-    write(CS_CPP, '#ifdef __SWITCH__' + NL + '#include <rex/nx_cs.h>' + NL + '#endif' + NL + text)
+    write(CS_CPP, '#if defined(__SWITCH__) && !defined(__SWITCH2__)' + NL + '#include <rex/nx_cs.h>' + NL + '#endif' + NL + text)
 print('changed (39):', *changed, sep=NL + '  ')

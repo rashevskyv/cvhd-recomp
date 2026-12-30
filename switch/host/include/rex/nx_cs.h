@@ -1,4 +1,4 @@
-// Guest critical sections on a futex, Switch 1 (switch/sdk-edits.py section 39; host test: switch/host/cs_test.cpp).
+// Guest critical sections on a futex, Switch 1 (switch/sdk-edits.py section 39; host test: tools/cs_test.cpp).
 // The SDK's own path hands the lock to a sleeping waiter: with four job workers on one lock every release waits ~15 us
 // for that thread to wake (a lock convoy, 800+ waits in a long frame). Here the release frees the word and wakes one
 // sleeper; whoever runs takes it.
