@@ -2258,3 +2258,51 @@ for _name, _op in (('enable', '| FlushMask'), ('disable', '& ~FlushMask')):
     nx_must(_ctx, _head + '    csr = getcsr() ' + _op + ';' + NL + '    setcsr(csr);' + NL,
             _head + '    csr = platform::readForFlush(csr) ' + _op + ';' + NL + '    platform::writeForFlush(csr);' + NL)
 print('changed (43):', *changed, sep=NL + '  ')
+
+# --- 44. AllocRange's top-down search over one bit per used page (switch/host/include/rex/nx_page_scan.h). The SDK walks
+# its 16-byte page table from the top, ~2 MB for the 4 KB physical heap, ~0.5 ms a call. The bits follow every place
+# that sets or clears a page's state (Decommit keeps the reserve flag). rex_nx_page_scan (switch_nx.cpp): 0 = the SDK's
+# loop, 1 = the bits, 2 = both, with a log line for every difference. ----------------------------------------------------
+_xm = 'src/system/xmemory.cpp'
+
+
+def _nx(*lines):
+    return '#ifdef __SWITCH__' + NL + ''.join(line + NL for line in lines) + '#endif' + NL
+
+
+nx_must('include/rex/system/xmemory.h', '  std::vector<PageEntry> page_table_;' + NL,
+        '  std::vector<PageEntry> page_table_;' + NL + _nx('  std::vector<uint64_t> used_;  // bit p: page p has a state'))
+_resize = '  page_table_.resize(heap_size / page_size);' + NL
+nx_must(_xm, _resize, _resize + _nx('  used_.assign((page_table_.size() + 63) / 64, 0);'))
+_restore = '    page.qword = stream->Read<uint64_t>();' + NL
+nx_must(_xm, _restore, _restore + _nx('    nx_page_mark(used_.data(), uint32_t(i), page.state != 0);'))
+_reset = '  std::memset(page_table_.data(), 0, sizeof(PageEntry) * page_table_.size());' + NL
+nx_must(_xm, _reset, _reset + _nx('  std::fill(used_.begin(), used_.end(), 0);'))
+_free = '    page_entry.qword = 0;' + NL
+nx_must(_xm, _free, _free + _nx('    nx_page_mark(used_.data(), page_number, false);'))
+# the two "set page state" loops (AllocFixed, AllocRange) end with the same line
+_set = '    page_entry.state = memory::kMemoryAllocationReserve | allocation_type;' + NL
+_text = open(os.path.join(SDK, _xm), encoding='utf-8').read()
+if _set + _nx('    nx_page_mark(used_.data(), page_number, true);') not in _text:
+    if _text.count(_set) != 2:
+        raise SystemExit(_xm + ': expected two state-setting loops')
+    write(_xm, _text.replace(_set, _set + _nx('    nx_page_mark(used_.data(), page_number, true);')))
+_top = '  if (top_down) {' + NL + '    max_base_page_number -= max_base_page_number % page_scan_stride;' + NL
+nx_must(_xm, _top, _nx(
+    '  const bool nx_bits = top_down && rex_nx_page_scan != 0;',
+    '  const int64_t nx_at = !nx_bits ? -1',
+    '      : nx_page_find_top_down(used_.data(), low_page_number, max_base_page_number, page_count, page_scan_stride);',
+    '  if (nx_bits && rex_nx_page_scan == 1) {',
+    '    if (nx_at >= 0) start_page_number = uint32_t(nx_at), end_page_number = uint32_t(nx_at) + page_count - 1;',
+    '  } else') + _top)
+_none = '  if (start_page_number == UINT_MAX || end_page_number == UINT_MAX) {' + NL + '    // Out of memory.' + NL
+nx_must(_xm, _none, _nx(
+    '  if (nx_bits && rex_nx_page_scan == 2 && nx_at != (start_page_number == UINT_MAX ? -1 : int64_t(start_page_number))) {',
+    '    REXSYS_ERROR("nx page scan differs: bits {} SDK {} (pages {}-{}, count {}, stride {})", nx_at, start_page_number,',
+    '                 low_page_number, high_page_number, page_count, page_scan_stride);',
+    '  }') + _none)
+_inc = _nx('#include <algorithm>', '#include <rex/nx_page_scan.h>', 'extern "C" int rex_nx_page_scan;  // switch_nx.cpp')
+_text = open(os.path.join(SDK, _xm), encoding='utf-8').read()
+if _inc not in _text:
+    write(_xm, _inc + _text)
+print('changed (44):', *changed, sep=NL + '  ')
