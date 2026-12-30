@@ -95,6 +95,9 @@ extern "C" void __imp__sub_8261B130(PPCContext& __restrict, uint8_t*);
 #include "guest_orig.inc"
 extern "C" void __imp__sub_8261B130(PPCContext& __restrict ctx, uint8_t* base) { orig_8261B130(ctx, base); }
 #endif
+// the window here is outside the physical arena, so the dirty mark of the packer is recorded, not compared
+static uint32_t g_mark_at, g_mark_len;
+#define CVHD_MARK(guest, n) (g_mark_at = (guest), g_mark_len = (n))
 #include "guest_native.inc"
 
 #ifdef BARE
@@ -225,7 +228,12 @@ static int run() {
     g_ok = it % 19 != 0;
     put(start, kObj + 404, 0), put(start, kObj + 416, count), put(start, kObj + 424, src);
     in.r3.u64 = kObj, in.r4.u64 = kObj, in.r5.u64 = kOut;
+    g_mark_at = g_mark_len = 0;
     compare("8261B130", orig_8261B130, sub_8261B130, it);
+    const bool packs = g_ok && count && (src & 3) == 0;  // else: nothing written, or the recompiled body
+    if (g_mark_len != (packs ? count * 20 : 0) || (packs && g_mark_at != (g_dst & ~3u))) {
+      if (failures++ < 10) print("FAIL dirty mark, case "), print_num(it), print("\n");
+    }
   }
   print("failures: "), print_num(failures), print(", NaN-payload-only cases: "), print_num(nan_cases), print("\n");
   return failures != 0;

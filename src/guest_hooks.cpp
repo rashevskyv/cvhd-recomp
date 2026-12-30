@@ -245,11 +245,18 @@ static inline void cvhd_stvx(uint8_t* base, uint32_t ea, simde__m128 v) {
 static inline void cvhd_splat(uint8_t* base, uint32_t ea, float f) {  // four stfs of the same value
   cvhd_stfs(base, ea, f), cvhd_stfs(base, ea + 4, f), cvhd_stfs(base, ea + 8, f), cvhd_stfs(base, ea + 12, f);
 }
-// vpkd3d128 FLOAT16: truncates, saturates to 0x7FFF above 65504 (NaN and infinity too)
-static inline uint32_t cvhd_half(uint32_t x) {
-  const uint32_t a = x & 0x7FFFFFFF, sign = (x >> 16) & 0x8000, e = a >> 23, m = (a >> 13) & 0x3FF;
-  if (a > 0x477FE000) return sign | 0x7FFF;
-  return sign | (e > 0x70 ? ((e - 0x70) << 10) + m : e < 0x52 ? 0 : (0x400 + m) >> (0x71 - e));
+// vpkd3d128 FLOAT16 on four lanes: truncates, saturates to 0x7FFF above 65504 (NaN and infinity too)
+static inline simde__m128i cvhd_half4(simde__m128i x) {
+  const simde__m128i a = simde_mm_and_si128(x, simde_mm_set1_epi32(0x7FFFFFFF));
+  const simde__m128i e = simde_mm_srli_epi32(a, 23);
+  const simde__m128i m = simde_mm_and_si128(simde_mm_srli_epi32(a, 13), simde_mm_set1_epi32(0x3FF));
+  const simde__m128i normal = simde_mm_add_epi32(simde_mm_slli_epi32(simde_mm_sub_epi32(e, simde_mm_set1_epi32(0x70)), 10), m);
+  // denormal halves; a shift count of 32 or more gives 0
+  const simde__m128i tiny = simde_mm_srlv_epi32(simde_mm_add_epi32(m, simde_mm_set1_epi32(0x400)),
+                                                simde_mm_sub_epi32(simde_mm_set1_epi32(0x71), e));
+  simde__m128i h = simde_mm_blendv_epi8(tiny, normal, simde_mm_cmpgt_epi32(e, simde_mm_set1_epi32(0x70)));
+  h = simde_mm_blendv_epi8(h, simde_mm_set1_epi32(0x7FFF), simde_mm_cmpgt_epi32(a, simde_mm_set1_epi32(0x477FE000)));
+  return simde_mm_or_si128(h, simde_mm_and_si128(simde_mm_srli_epi32(x, 16), simde_mm_set1_epi32(0x8000)));
 }
 
 // Vertex packer, 40 bytes -> 20: the largest hot spot (~21,000 vertices a frame).
@@ -301,42 +308,37 @@ extern "C" void sub_8261B130(PPCContext& __restrict ctx, uint8_t* base) {
     const simde__m128i shift = simde_mm_and_si128(k, simde_mm_set1_epi32(0x1F));
     const simde__m128i flags = simde_mm_srli_epi32(k, 8);
     const simde__m128i sel10 = simde_mm_shuffle_epi32(flags, 0xAA), sel9 = simde_mm_shuffle_epi32(flags, 0x55);
+    // Guest words are big-endian. These byte orders turn whole vectors into what the registers above held.
+    const simde__m128i kWords = simde_mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+    const simde__m128i kColor = simde_mm_setr_epi8(12, -1, -1, -1, 15, -1, -1, -1, 14, -1, -1, -1, 13, -1, -1, -1);
+    const simde__m128i kNormal = simde_mm_setr_epi8(-1, -1, -1, -1, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    const simde__m128i kHalves = simde_mm_setr_epi8(1, 0, 5, 4, 9, 8, 13, 12, -1, -1, -1, -1, -1, -1, -1, -1);
+    const simde__m128i kArgb = simde_mm_setr_epi8(0, 12, 8, 4, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const simde__m128 top = simde_mm_castsi128_ps(simde_mm_set1_epi32(0x404000FF));
+    const uint32_t src0 = ctx.r9.u32, dst0 = (ctx.r10.u32 - 12) & ~3u;
+    uint32_t done = 0;
     simde__m128i v0, v11, v12, v13;
     do {
-      const uint32_t src = ctx.r9.u32;
-      const uint32_t pos0 = REX_LOAD_U32(src), pos1 = REX_LOAD_U32(src + 4);
-      const uint32_t pos2 = REX_LOAD_U32(src + 8), pos3 = REX_LOAD_U32(src + 12);
-      const uint32_t n0 = REX_LOAD_U32(src + 16), n1 = REX_LOAD_U32(src + 20), n2 = REX_LOAD_U32(src + 24);
-      const uint32_t color = REX_LOAD_U32(src + 28), uv0 = REX_LOAD_U32(src + 32), uv1 = REX_LOAD_U32(src + 36);
+      // the whole vertex first: the destination may overlap the source
+      const uint8_t* s = REX_RAW_ADDR(src0 + done * 40);
+      const simde__m128i a = simde_mm_loadu_si128((const simde__m128i*)s);
+      const simde__m128i b = simde_mm_loadu_si128((const simde__m128i*)(s + 16));
+      const simde__m128i uv = simde_mm_loadl_epi64((const simde__m128i*)(s + 32));
 
       // vertex colour bytes as 1.0 + byte * 2^-23, then vmaddfp
       const simde__m128 c = simde_mm_add_ps(
-          simde_mm_mul_ps(mul, simde_mm_castsi128_ps(simde_mm_set_epi32(
-                                   int(((color >> 16) & 0xFF) | 0x3F800000), int(((color >> 8) & 0xFF) | 0x3F800000),
-                                   int((color & 0xFF) | 0x3F800000), int((color >> 24) | 0x3F800000)))),
+          simde_mm_mul_ps(mul, simde_mm_castsi128_ps(
+                                   simde_mm_or_si128(simde_mm_shuffle_epi8(b, kColor), simde_mm_set1_epi32(0x3F800000)))),
           add);
-      const uint32_t dst = ctx.r10.u32 - 12;
-      ea = dst & ~3u;
-      REX_STORE_U32(ea, (cvhd_half(pos0) << 16) | cvhd_half(pos1));
-      ea = (dst + 4) & ~3u;
-      REX_STORE_U32(ea, (cvhd_half(pos2) << 16) | cvhd_half(pos3));
-
       const simde__m128 packed = simde_mm_xor_ps(
           simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_shuffle_ps(c, c, 0xB1), simde_mm_castsi128_ps(offset)), three),
           simde_mm_castsi128_ps(sign));
-      v12 = simde_mm_castps_si128(packed);
-      alignas(16) float lane[4];
-      simde_mm_store_ps(lane, packed);
-      uint32_t argb = 0;  // vpkd3d128 D3DCOLOR: clamp to [3.0, 3.0 + 255 ulp], keep the low byte
-      for (int i = 0; i < 4; i++) {
-        PPCRegister t;
-        t.u32 = 0x404000FF;
-        t.f32 = !(lane[i] >= 3.0f) ? 3.0f : (lane[i] > t.f32 ? t.f32 : lane[i]);
-        argb |= (t.u32 & 0xFF) << ((i == 0) ? 24 : (i - 1) * 8);
-      }
+      // vpkd3d128 D3DCOLOR: clamp to [3.0, 3.0 + 255 ulp] (NaN gives 3.0), keep the low byte
+      const simde__m128 clamped = simde_mm_blendv_ps(three, simde_mm_min_ps(packed, top), simde_mm_cmpge_ps(packed, three));
+      const simde__m128i argb = simde_mm_shuffle_epi8(simde_mm_castps_si128(clamped), kArgb);
 
       // the normal, scaled, rounded and shifted into one word (lane 0 never reaches the result)
-      const simde__m128 n = simde_mm_mul_ps(simde_mm_castsi128_ps(simde_mm_set_epi32(int(n0), int(n1), int(n2), 0)), scale);
+      const simde__m128 n = simde_mm_mul_ps(simde_mm_castsi128_ps(simde_mm_shuffle_epi8(b, kNormal)), scale);
       const simde__m128i bits = simde_mm_sllv_epi32(
           rex::ppc::simde_mm_vctsxs(simde_mm_round_ps(n, SIMDE_MM_FROUND_TO_NEAREST_INT | SIMDE_MM_FROUND_NO_EXC)), shift);
       v13 = simde_mm_shuffle_epi32(bits, 0xFF);
@@ -345,19 +347,23 @@ extern "C" void sub_8261B130(PPCContext& __restrict ctx, uint8_t* base) {
       v12 = simde_mm_or_si128(simde_mm_andnot_si128(sel10, v12), simde_mm_and_si128(sel10, v13));
       v0 = simde_mm_or_si128(simde_mm_andnot_si128(sel9, v11), simde_mm_and_si128(sel9, v12));
 
-      ea = (ctx.r10.u32 - 4) & ~3u;
-      REX_STORE_U32(ea, uint32_t(simde_mm_cvtsi128_si32(v0)));  // a splat: every lane is the same
-      ea = ctx.r10.u32 & ~3u;
-      REX_STORE_U32(ea, argb);
-      ea = (ctx.r10.u32 + 4) & ~3u;
-      REX_STORE_U32(ea, (cvhd_half(uv0) << 16) | cvhd_half(uv1));
+      // 20 bytes: two half pairs, the normal word (v0 is a splat), the colour, the uv half pair
+      const simde__m128i pos = simde_mm_shuffle_epi8(cvhd_half4(simde_mm_shuffle_epi8(a, kWords)), kHalves);
+      const simde__m128i tex = simde_mm_shuffle_epi8(cvhd_half4(simde_mm_shuffle_epi8(uv, kWords)), kHalves);
+      uint8_t* d = REX_RAW_ADDR(dst0 + done * 20);  // not the store macro: one dirty mark after the loop
+      simde_mm_storeu_si128((simde__m128i*)d,
+                            simde_mm_unpacklo_epi64(pos, simde_mm_unpacklo_epi32(simde_mm_shuffle_epi8(v0, kWords), argb)));
+      const int32_t last = simde_mm_cvtsi128_si32(tex);
+      std::memcpy(d + 16, &last, 4);
 
-      ctx.r7.s64 = ctx.r10.s64 - 12;
-      ctx.r6.s64 += 1;
-      ctx.r9.s64 += 40;
-      ctx.r10.s64 += 20;
+      done++;
       count = REX_LOAD_U32(obj + 416);
-    } while (ctx.r6.u32 < count);
+    } while (done < count);
+    CVHD_MARK(dst0, done * 20);  // after the last store, as the store macros do
+    ctx.r6.s64 = done;
+    ctx.r7.s64 = ctx.r10.s64 + 20 * int64_t(done - 1) - 12;
+    ctx.r9.s64 += 40 * int64_t(done);
+    ctx.r10.s64 += 20 * int64_t(done);
     ctx.r8.u64 = count;
     simde_mm_store_si128((simde__m128i*)ctx.v0.u8, v0);
     simde_mm_store_si128((simde__m128i*)ctx.v9.u8, sel9);
