@@ -257,6 +257,7 @@ The generated code with the PPC listing in comments is only on the board: `ssh b
 |---|---|---|
 | P0 | sampler covers the six small threads (A-D, C77, CC7); log counters: type-0 count-1 share, `AllocRange` callers, off-screen sprites; which thread runs between the end of A-D and the first job, and on what | one run on levels 0 and 2 |
 | P1 | H2 + H3 | `uni` under 0.9 ms, GPU Commands busy down by 1.5 ms or more, frame time not worse, same picture |
+| P1b | faster vertex packer `sub_8261B130` (H0 answer, section 4) | native test passes; fewer packer samples; level 2 fps up |
 | P2 | H1 | level 0: W down by 4 or more and the share under 16.7 ms up; native test passes |
 | P3 | H5 + new PGO cycle | boots, all three levels, exit to HOME works, fps up on level 2 |
 | P4 | H6, then H7 | W on level 2 down by 3 or more |
@@ -288,3 +289,34 @@ P1 is before P2 because it is small and cannot change gameplay. After P2 and P3,
 - Release clocks: keep "do nothing when sys-clk runs", or take TMNT's rule (1785 / 768 / 1600 always).
 - One run of build C at 1785 / 768 / 1600: shows how far an ordinary player is from 60 today.
 - One final run at the stock memory clock.
+
+## 4. Results
+
+### 4.1 Console runs
+
+CPU 1020 / GPU 307 / memory 2131 MHz, self-playing bench, sampler off. Each cell: run 1 / run 2, or one value when
+both runs gave the same. No audio underrun, no dropped frame, no crash. `busy` and `uni` are the GPU command thread.
+
+| build | level | fps | frames <= 16.7 ms, % | `busy` ms | `uni` ms |
+|---|---|---|---|---|---|
+| C `a0317db` | 0 | 50.2 / 50.9 | 77.4 / 80.8 | 9.42 / 9.32 | 1.82 |
+| C | 2 | 43.2 / 43.3 | 59.0 / 60.0 | 9.75 / 9.63 | 2.07 |
+| C | 5 | 59.3 | 96.6 / 96.7 | 7.86 | 1.47 |
+| P0 `ef63881` | 0 | 51.4 / 51.0 | 82.0 / 81.8 | 9.33 / 9.40 | 1.84 |
+| P0 | 2 | 43.6 / 43.4 | 61.5 / 61.1 | 9.75 / 9.69 | 2.14 / 2.07 |
+| P0 | 5 | 59.7 / 59.6 | 98.6 | 7.96 | 1.50 / 1.55 |
+| **P1 `eb3c379`** | 0 | **56.4 / 56.2** | 92.2 / 91.7 | 6.63 / 6.50 | 0.20 |
+| P1 | 2 | **46.2 / 46.1** | 69.4 / 69.1 | 6.62 / 6.57 | 0.21 |
+| P1 | 5 | 59.8 | 98.6 / 99.1 | 5.68 | 0.17 |
+
+P1 passes its gate. 60 fps is **not** reached on levels 0 and 2.
+
+### 4.2 What P0 showed
+
+- **H0.** The job-free time (7.5 / 7.3 ms a frame on levels 0 / 2) is mostly **not serial**. Four guest threads work in
+  parallel in the vertex packer `sub_8261B130` (1.7-2.3 ms each), 59-69 % of their samples. So 1 ms there is not worth
+  3 core-ms: the lever is the cost of one vertex.
+- **Packer samples** in 198 frames (levels 0 / 2): P0 292 / 343 (about 4.7 / 5.3 core-ms a frame), P1 261 / 311.
+  On level 0 (P0) 35 % were in the five guest stores, 22 % in the loads and the loop top, 18 % in the normal math.
+- **H10.** `AllocRange`: 0.45 ms a frame, 470-580 us a call.
+- **H3.** Type-0 packets: about 35 % write one register; 10.2-10.8 registers a packet.
