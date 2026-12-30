@@ -129,6 +129,7 @@ X = Y. In the releases up to 0.324 A and B go by position too (Switch B = Xbox A
 (the game's own menu). **L3 + R3** (press both sticks) opens the port's settings menu: frame rate (60 / 30 / 30 skip),
 rumble, volume, fps counter, button icons (Switch / Xbox), subweapon exp, exit game. Settings are saved in
 `sdmc:/switch/cvhd/settings.txt`. The default is 30 fps with the fps counter on.
+Since 0.353 the picture is 720p in handheld mode and 1080p docked.
 
 **SUBWEAPON EXP** (X1 / X2 / X5 / X10, default X1 = the original game) multiplies the experience that a subweapon or a
 spell gets for a hit. The levels are saved with the game: a lower setting later does not take them back. On PC the
@@ -170,7 +171,7 @@ from your `default.xex` and is never stored in this repository. Details: [CLAUDE
 власна копія XBLA-пакета.
 
 **Обмеження:**
-- ~40 fps (режим 60: 40–45 fps нерівно; режим за замовчуванням тримає рівні 30 fps). Швидше не вийде.
+- Режим 60 ще не тримає 60: 37–51 fps за замірами на стокових частотах CPU/GPU. Режим за замовчуванням — 30 fps.
 - Мультиплеєра немає: оригінал грає лише через Xbox LIVE.
 - Тестування дуже мале: можливі графічні артефакти, вильоти, зависання, втрата збережень.
 - Збірки після 0.300 зроблені з title update (потрібні `default.xexp`, `*.dllp` і тека `update/`) і вантажать усі
