@@ -1,5 +1,6 @@
 // Host stress test of rex/nx_cs.h (Linux futex in place of the address arbiter):
-//   g++ -std=c++20 -O2 -Wall -pthread -I switch/host/include tools/cs_test.cpp -o /tmp/cs_test && /tmp/cs_test
+// (-idirafter, not -I: switch/host/include has its own endian.h, which must not replace glibc's)
+//   g++ -std=c++20 -O2 -Wall -pthread -idirafter switch/host/include tools/cs_test.cpp -o /tmp/cs_test && /tmp/cs_test
 #include <rex/nx_cs.h>
 
 #include <atomic>
