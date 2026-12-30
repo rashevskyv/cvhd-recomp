@@ -87,6 +87,7 @@ Gains are core-ms a frame, level 0 / level 2.
 | # | change | gain | evidence | risk |
 |---|---|---|---|---|
 | H0 | shorten the serial part | 1 ms = 3 core-ms | measured spans (B), cause open | medium |
+| H13 | no FPU flush-mode switches (`mrs` + `msr fpcr`) | -3 / -3.8 | P1 samples (199 / 249 on the switch), gain estimate | low to medium: VMX denormals |
 | H1 | native box list scan | -5 / -1.7 | measured cost, estimate gain | medium: gameplay |
 | H2 | constant upload: run list per shader | -1 / -1 | measured phase, static loop | low |
 | H3 | type-0 packets in bulk | -1...-2 both | measured pages (B), static | low |
@@ -111,6 +112,18 @@ calls vtbl+8, +16, +20). It is **not known** which thread works in the first spa
 submit thread (`sub_826268F0` -> `sub_826252B0`, 283 k instructions a frame) or a plain wait. P0 must answer this first. Then:
 start the job phase earlier when nothing depends on the span, or split the largest draw list of A-D
 (-1.2...-1.5 ms, estimate). The next frame's guest work may not overlap the translation before its data sharing is checked.
+
+### H13. FPU flush-mode switches (found in the P1 samples, before H1 in work order)
+
+- The PPC FPU keeps denormals, the PPC vector unit flushes them. The generated code copies this: it sets or clears the
+  flush bits of the ARM FPCR before float work (90974 `msr fpcr` in the ELF of `8184c93`). The samples on those
+  instructions are 3.82 (level 0) and 4.28 (level 2) core-ms a frame, all in the four job workers.
+- New rule: the flush bits in FPCR stay 0. The cached word `ctx.fpscr.csr` still changes as before. The file
+  `sdmc:/switch/cvhd/fpcr` brings the old rule back in the same NRO.
+- Not bit-exact: VMX float instructions now see and make denormals. Never fix the bits at 1 (`lfs`/`stfs` of small
+  integers would turn into 0).
+- PGO: keep two volatile `asm` statements in each flush switch, no C `if`, and no moved line in `context.h`.
+- Stop rule: a gain below 1.5 core-ms on both levels means the default goes back to the old rule.
 
 ### H1. Native box list scan (largest certain item)
 
@@ -263,6 +276,7 @@ The generated code with the PPC listing in comments is only on the board: `ssh b
 | P0 | sampler covers the six small threads (A-D, C77, CC7); log counters: type-0 count-1 share, `AllocRange` callers, off-screen sprites; which thread runs between the end of A-D and the first job, and on what | one run on levels 0 and 2 |
 | P1 | H2 + H3 | `uni` under 0.9 ms, GPU Commands busy down by 1.5 ms or more, frame time not worse, same picture |
 | P1b | faster vertex packer `sub_8261B130` (H0 answer, section 4) | native test passes; fewer packer samples; level 2 fps up |
+| P1c | H13 | rule test passes; against the same NRO with the file `fpcr`: W down by 2.3 (level 0) and 2.6 (level 2) or more; same picture |
 | P2 | H1 | level 0: W down by 4 or more and the share under 16.7 ms up; native test passes |
 | P3 | H5 + new PGO cycle | boots, all three levels, exit to HOME works, fps up on level 2 |
 | P4 | H6, then H7 | W on level 2 down by 3 or more |
