@@ -253,8 +253,11 @@ struct Frame {
     bool from_resolve;
   };
   std::unordered_map<uint64_t, TexBind> texbinds;
-  // GPU timestamps: pipeline top at the frame's first command, bottom before the present (16-byte reports).
+  // GPU timestamps, 16-byte reports: +0 the frame's first command, +16 the scene's end, +32 the present pass's start
+  // (after the swapchain acquire), +48 its end. All but +0 are bottom of pipe.
   uint32_t ts_off = UINT32_MAX;
+  // The traced frame only (file dk_trace): a timestamp after each draw, clear and resolve (label, offset in data).
+  std::vector<std::pair<std::string, uint32_t>> steps;
   bool rec_pending = false;  // RECORD 5 SEC: this frame's shown image waits in rec_ for the fence
   uint32_t rec_swap = 0;
   uint64_t rec_us = 0;
@@ -898,6 +901,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     } else {
       dkCmdBufDraw(cmd, prim, index_count, 1, 0, 0);
     }
+    Step(f, 'd', frame_draws_);
     if (trace_enabled_ && !traced_) {
       // One line per draw of a gameplay frame (file sdmc:/switch/cvhd/dk_trace): what the HP/MP bar and the
       // scaled sprites are drawn with.
@@ -932,6 +936,11 @@ class Deko3dCommandProcessor : public CommandProcessor {
             std::snprintf(s, sizeof(s), " corner%u (%.0f,%.0f) uv(%g,%g) col %08X", corner,
                           (xn / o[3] * 0.5f + 0.5f) * vp.width + vp.x, (yn / o[3] * 0.5f + 0.5f) * vp.height + vp.y,
                           half(uint16_t(word(b + 4))), half(uint16_t(word(b + 4) >> 16)), word(b + 3));
+            verts += s;
+          }
+          if (ps->ucode_data_hash() == 0xB3EC630B32280C8Cull) {  // the sprite shader picks one tap or four by c3.x
+            char s[32];
+            std::snprintf(s, sizeof(s), " c3.x %g", double(regs.Get<float>(XE_GPU_REG_SHADER_CONSTANT_256_X + 3 * 4)));
             verts += s;
           }
         } else {
@@ -1005,7 +1014,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (trace_frame) {
       traced_ = true;
       if (trace_second_) { traced_after_ = true; trace_min_swap_ = trace_second_; trace_second_ = 0; traced_ = false; }
-      Log("trace of swap #%u: %zu draws", swaps_ + 1, trace_lines_.size());
+      Log("trace of swap #%u: %u draws", swaps_ + 1, frame_draws_);
       for (const std::string& l : trace_lines_) Log("  %s", l.c_str());
     }
     if (!trace_frame) trace_lines_.clear();
@@ -1044,6 +1053,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
     BindDescriptorSets(f);  // a new list does not inherit them
     const double acq0 = NowMs();
     int slot = dkQueueAcquireImage(queue_, swapchain_);
+    // The present pass's own time: from here (behind the acquire's GPU wait and the scene) to the end of this list.
+    if (f.ts_off != UINT32_MAX) dkCmdBufReportCounter(cmd, DkCounter_Timestamp, f.data.gpu + f.ts_off + 32);
     t_acquire_ms_ += NowMs() - acq0;
     rex_nx_waited_add(uint64_t((NowMs() - acq0) * 19200.0));
     if (swaps_ < 5) Log("swap #%u: slot %d", swaps_ + 1, slot);
@@ -1114,6 +1125,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     RecordFrame(f, cmd, front);
 #endif
     dkCmdBufBarrier(cmd, DkBarrier_Full, 0);
+    if (f.ts_off != UINT32_MAX) dkCmdBufReportCounter(cmd, DkCounter_Timestamp, f.data.gpu + f.ts_off + 48);
     DkCmdList list = dkCmdBufFinishList(cmd);
     dkQueueSubmitCommands(queue_, list);
     dkQueueSignalFence(queue_, &f.fence, false);
@@ -1129,6 +1141,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
 #endif
     if (!dumps.empty()) {
       dkQueueWaitIdle(queue_);
+      if (trace_frame) LogSteps(f);
       for (auto& d : dumps) {
         // The image's dims are in the name; recover them from the staging layout: sample a 16x16 grid.
         uint32_t w = 0, h = 0;
@@ -1203,15 +1216,15 @@ class Deko3dCommandProcessor : public CommandProcessor {
                   t_fence_ms_ / n, t_tail_ms_ / n, t_tail_wait_ms_ / n, tex_binds_ / n);
       t_work_wait_ms_ = t_tail_ms_ = t_tail_wait_ms_ = 0;
       tex_binds_ = 0;
-      std::printf("[nx] dk time/s: draws+resolves %.0f ms, acquire %.0f ms, fence wait %.0f ms, gpu %.0f ms/%u frames, over %u frames (%.0f ms window); "
+      std::printf("[nx] dk time/s: draws+resolves %.0f ms, acquire %.0f ms, fence wait %.0f ms, gpu %.0f ms/%u frames, present %.0f ms, over %u frames (%.0f ms window); "
                   "draw phases ms: sync %.0f setup %.0f tex %.0f state %.0f vtx %.0f uni %.0f draw %.0f; uniform uploads vs %u ps %u sys %u; texture bind hits %u; late writes %u; "
                   "shown %zu: interval p50 %.1f p95 %.1f ms, %zu%% <= 34 ms\n",
-                  t_draw_ms_, t_acquire_ms_, t_fence_ms_, t_gpu_ms_, gpu_frames_, hud_window_swaps_, elapsed * 1000.0, t_phase_ms_[0], t_phase_ms_[1],
+                  t_draw_ms_, t_acquire_ms_, t_fence_ms_, t_gpu_ms_, gpu_frames_, t_present_ms_, hud_window_swaps_, elapsed * 1000.0, t_phase_ms_[0], t_phase_ms_[1],
                   t_phase_ms_[2], t_phase_ms_[3], t_phase_ms_[4], t_phase_ms_[5], t_phase_ms_[6], uni_uploads_[0], uni_uploads_[1],
                   uni_uploads_[2], texbind_hits_, late_writes_, sn, sn ? shown_ms_[sn / 2] : 0.0, sn ? shown_ms_[sn * 95 / 100] : 0.0, sn ? le34 * 100 / sn : 0);
       shown_ms_.clear();
       texbind_hits_ = late_writes_ = 0;
-      t_draw_ms_ = t_acquire_ms_ = t_fence_ms_ = t_gpu_ms_ = 0;
+      t_draw_ms_ = t_acquire_ms_ = t_fence_ms_ = t_gpu_ms_ = t_present_ms_ = 0;
       gpu_frames_ = 0;
       for (double& t : t_phase_ms_) t = 0;
       for (uint32_t& u : uni_uploads_) u = 0;
@@ -1329,11 +1342,15 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (f.ts_off != UINT32_MAX) {
       const uint64_t* r = reinterpret_cast<const uint64_t*>(f.data.cpu + f.ts_off);
       const uint64_t t0 = r[1] ? r[1] : r[0], t1 = r[3] ? r[3] : r[2];
-      if (gpu_frames_ < 3) Log("gpu timestamps: top %llu/%llu bottom %llu/%llu", (unsigned long long)r[0], (unsigned long long)r[1],
-                               (unsigned long long)r[2], (unsigned long long)r[3]);
+      const uint64_t p0 = r[5] ? r[5] : r[4], p1 = r[7] ? r[7] : r[6];
+      if (gpu_frames_ < 3) Log("gpu timestamps: top %llu/%llu bottom %llu/%llu present %llu %llu", (unsigned long long)r[0],
+                               (unsigned long long)r[1], (unsigned long long)r[2], (unsigned long long)r[3], (unsigned long long)p0,
+                               (unsigned long long)p1);
       if (t1 > t0) { t_gpu_ms_ += double(dkTimestampToNs(t1 - t0)) / 1e6; gpu_frames_++; }
+      if (p1 > p0) t_present_ms_ += double(dkTimestampToNs(p1 - p0)) / 1e6;
       f.ts_off = UINT32_MAX;
     }
+    f.steps.clear();
     RestampRecentPages();
     f.data.Reset();
     f.staging.Reset();
@@ -1342,9 +1359,9 @@ class Deko3dCommandProcessor : public CommandProcessor {
     f.texbinds.clear();
     dkCmdBufClear(f.cmdbuf);
     dkCmdBufAddMemory(f.cmdbuf, cmdmem_.block, f.cmd_offset, kFrameCmdBytes);
-    f.ts_off = f.data.Alloc(32, 16);
+    f.ts_off = f.data.Alloc(64, 16);
     if (f.ts_off != UINT32_MAX) {
-      std::memset(f.data.cpu + f.ts_off, 0, 32);
+      std::memset(f.data.cpu + f.ts_off, 0, 64);
       dkCmdBufReportCounter(f.cmdbuf, DkCounter_TimestampPipelineTop, f.data.gpu + f.ts_off);
     }
     BindDescriptorSets(f);
@@ -1352,6 +1369,31 @@ class Deko3dCommandProcessor : public CommandProcessor {
     bound_depth_ = nullptr;
     f.vs_uni = f.ps_uni = f.sys_uni = UINT32_MAX;
     f.vs_uni_shader = f.ps_uni_shader = nullptr;
+  }
+
+  // The traced frame: a GPU timestamp after a step. The draws overlap on the GPU, so a step's time is how much later
+  // it ends than the step before it.
+  void Step(Frame& f, char kind, uint32_t n) {
+    if (!trace_enabled_ || traced_) return;
+    const uint32_t off = f.data.Alloc(16, 16);
+    if (off == UINT32_MAX) return;
+    dkCmdBufReportCounter(f.cmdbuf, DkCounter_Timestamp, f.data.gpu + off);
+    f.steps.emplace_back(kind + std::to_string(n), off);
+  }
+
+  // After the GPU is idle: each step's time since the step before it (the first: since the frame's first command).
+  void LogSteps(const Frame& f) {
+    if (f.ts_off == UINT32_MAX) return;
+    auto stamp = [&](uint32_t off) {
+      const uint64_t* r = reinterpret_cast<const uint64_t*>(f.data.cpu + off);
+      return r[1] ? r[1] : r[0];
+    };
+    uint64_t prev = stamp(f.ts_off);
+    for (const auto& s : f.steps) {
+      const uint64_t t = stamp(s.second);
+      Log("  step %s +%.3f ms", s.first.c_str(), t > prev ? double(dkTimestampToNs(t - prev)) / 1e6 : 0.0);
+      prev = t;
+    }
   }
 
   // Every register write of the command stream (SET_CONSTANT, LOAD_ALU_CONSTANT, REG_RMW ...) comes through here:
@@ -2063,6 +2105,13 @@ class Deko3dCommandProcessor : public CommandProcessor {
                 depth_img ? " depth" : "", color_info.color_base, depth_info.depth_base, pitch, sc.x, sc.y, sc.width, sc.height, color[0],
                 color[1], color[2], color[3], z, scale);
       }
+      if (trace_enabled_ && !traced_) {
+        char s[128];
+        std::snprintf(s, sizeof(s), "clear c%u EDRAM %u/%u pitch %u rect %u,%u %ux%u%s%s", frame_clears_, color_info.color_base,
+                      depth_info.depth_base, pitch, sc.x, sc.y, sc.width, sc.height, color_img ? " color" : "", depth_img ? " depth" : "");
+        trace_lines_.emplace_back(s);
+      }
+      Step(f, 'c', frame_clears_);
       clears_++;
       frame_clears_++;
     }
@@ -2125,6 +2174,13 @@ class Deko3dCommandProcessor : public CommandProcessor {
       LogOnce(key, "resolve EDRAM %u pitch %u rect %u,%u %ux%u -> %08X (%ux%u image) at %u,%u%s", info.color_edram_info.base_tiles, src_pitch,
               x, y, w, h, info.copy_dest_base, dst->width, dst->height, dx, dy, info.IsClearingColor() ? ", then cleared" : "");
     }
+    if (trace_enabled_ && !traced_) {
+      char s[128];
+      std::snprintf(s, sizeof(s), "resolve r%u after d%u: EDRAM %u rect %u,%u %ux%u -> %08X at %u,%u%s", frame_resolves_, frame_draws_,
+                    info.color_edram_info.base_tiles, x, y, w, h, info.copy_dest_base, dx, dy, info.IsClearingColor() ? ", then cleared" : "");
+      trace_lines_.emplace_back(s);
+    }
+    Step(f, 'r', frame_resolves_);
     resolves_++;
     frame_resolves_++;
     return true;
@@ -2315,7 +2371,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
   uint32_t hud_window_swaps_ = 0;
   double t_draw_ms_ = 0, t_acquire_ms_ = 0, t_fence_ms_ = 0;  // see IssueDraw
   double t_phase_ms_[7] = {};  // IssueDrawImpl phases
-  double t_gpu_ms_ = 0;  // GPU time between the frame's timestamps
+  double t_gpu_ms_ = 0, t_present_ms_ = 0;  // GPU time between the frame's timestamps: the scene, the present pass
   // The dk timeline line: waits for the guest and the last draw to IssueSwap gap.
   double wait_t0_ms_ = 0, wait_end_ms_ = 0, t_work_wait_ms_ = 0, last_draw_ms_ = 0, last_draw_wait_ms_ = 0, t_tail_ms_ = 0, t_tail_wait_ms_ = 0;
   uint32_t last_tex_[32] = {}, tex_binds_ = 0;  // BindFragmentTexture
