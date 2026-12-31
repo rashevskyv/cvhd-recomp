@@ -566,4 +566,14 @@ extern "C" void sub_825C3F18(PPCContext& __restrict ctx, uint8_t* base) {
   ctx.r3.u64 = NxTitleAction(ctx.r3.u32, uint32_t(ctx.lr));
   __imp__sub_825C3F18(ctx, base);
 }
+
+// The big button picture of a play binding (Button Config and the other binding rows). r3 = the bound button:
+// 0 = the 360's A, 1 = B, 2 = X, 3 = Y. Gameplay keeps the positions, so the Switch button in the place of the
+// 360's A has the letter B: with Switch icons, show the neighbour's picture.
+#include "../switch/host/include/rex/nx_menu.h"
+extern "C" void __imp__sub_823E00F8(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_823E00F8(PPCContext& __restrict ctx, uint8_t* base) {
+  if (ctx.r3.u32 < 4 && rex_nx_setting_button_icons()) ctx.r3.u64 = ctx.r3.u32 ^ 1;
+  __imp__sub_823E00F8(ctx, base);
+}
 #endif

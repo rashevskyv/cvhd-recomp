@@ -1,6 +1,8 @@
-// Button glyphs for the Switch's button letters. The pad (nx_input_driver.cpp) maps A and B by label, so their artwork
-// stays, and X and Y by position (Switch Y = 360 X, X = Y), so the game's X/Y artwork is swapped in memory when the game
-// reads the file (the XFile::Read bounce copy, switch/sdk-edits.py): the game data on the card stays untouched.
+// Button glyphs for the Switch's button letters. The pad (nx_input_driver.cpp) maps every button by position and the
+// menus read A and B exchanged (nx_menu_ab.h). So: X/Y artwork is swapped everywhere; A/B artwork stays on menu prompts
+// ("A OK" is still Switch A) and is swapped on the in-game icons (f_ui_btn0; the binding pictures in guest_hooks.cpp).
+// The swap happens in memory when the game reads the file (the XFile::Read bounce copy, switch/sdk-edits.py): the game
+// data on the card stays untouched.
 // Cells were measured on the original files (2026-10-31): the menu and pause prompts come from
 // data/menu/ranktex_0.dds (DXT3 256x384, a row of coloured circles); the 4bpp sprite pages
 // (data/opd/**/*.csr, 128x128, 0x30 header, 64 bytes per row) hold the small white glyph sets. The
@@ -43,8 +45,9 @@ struct Csr {
   size_t a, b, n;  // byte ranges of the two cells in a row (4bpp: 2 pixels per byte)
   int y0, y1;      // rows
 };
-// 4bpp pages: X<->Y cells, byte-aligned around the measured glyph bounds.
+// 4bpp pages: the cells, byte-aligned around the measured glyph bounds.
 const Csr kCsr[] = {
+    {"f_ui_btn0.csr", 1, 13, 11, 9, 31},     // A (cols 3-22) <-> B (27-45): icons inside the game's texts
     {"f_ui_btn0.csr", 24, 36, 12, 9, 31},    // X (cols 50-69) <-> Y (75-93)
     {"ui_obj01.csr", 0, 23, 22, 8, 52},      // X (cols 1-42) <-> Y (49-90)
     {"f_ui_equip06.csr", 0, 24, 24, 8, 48},  // X <-> Y
@@ -57,7 +60,7 @@ bool g_logged[8] = {};
 void LogOnce(int i, const char* name) {
   if (g_logged[i]) return;
   g_logged[i] = true;
-  std::printf("[nx] glyphs: %s X/Y swapped for the Switch's button letters\n", name);
+  std::printf("[nx] glyphs: %s swapped for the Switch's button letters\n", name);
   std::fflush(stdout);
 }
 
