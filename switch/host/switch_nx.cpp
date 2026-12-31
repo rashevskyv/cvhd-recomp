@@ -120,23 +120,25 @@ bool start_host_thread(Thread* thread, ThreadFunc func, int priority) {
     return R_SUCCEEDED(threadStart(thread));
 }
 #else
-// CPU 1785 MHz (the highest), GPU 768 MHz (docked's rate), memory 1600 MHz, as the Xbox ports do.
-// The old rates come back on exit.
+// Handheld memory is 1331 MHz by default: the port sets 1600 MHz itself, as Hard Corps: Uprising does. CPU and GPU
+// stay at the system's rates (no overclock). The old rate comes back on exit.
 struct Clock {
     const char* name;
     PcvModuleId module;
-    u32 wanted;
+    u32 wanted;  // 0 = only read
     ClkrstSession session;
     bool open;
     u32 old;
     volatile u32 set;
+    bool lowered;  // keep_clocks set it again last time
 };
 Clock clocks[] = {
-    {"CPU", PcvModuleId_CpuBus, 1785000000},
-    {"GPU", PcvModuleId_GPU, 768000000},
+    {"CPU", PcvModuleId_CpuBus, 0},
+    {"GPU", PcvModuleId_GPU, 0},
     {"memory", PcvModuleId_EMC, 1600000000},
 };
 bool clkrst_up = false;
+bool sysclk = false;
 
 // Is another process serving this name? (sys-clk's own check.)
 bool service_running(const char* name) {
@@ -151,25 +153,31 @@ bool service_running(const char* name) {
 }
 
 void raise_clocks() {
-    // Handheld memory is 1331 MHz by default. Ask the system for its own 1600 MHz configuration (CPU 1020 and
-    // GPU 307 as stock): that is no clock service to fight, so it also holds under sys-clk without a memory
-    // override. The apm session stays open for the life of the process.
+    // The system's own 1600 MHz configuration too (CPU 1020 and GPU 307 as stock): sys-clk goes back to it, not to
+    // 1331, when the title changes. The apm session stays open for the life of the process.
     Result apm_rc = apmInitialize();
     if (R_SUCCEEDED(apm_rc)) {
         apm_rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, 0x00020001);
     }
     std::printf("[clock] handheld configuration 0x00020001 (memory 1600 MHz): result 0x%x\n", apm_rc);
-    // sys-clk and Horizon OC set the clocks themselves; fighting them froze consoles (NFSU2's port).
-    if (service_running("sys:clk") || service_running("hoc:clk")) {
-        std::printf("[clock] sys-clk or Horizon OC is running: the clocks are left to it\n");
+    // Horizon OC puts stock rates back every tick; fighting it froze consoles (NFSU2's port).
+    if (service_running("hoc:clk")) {
+        std::printf("[clock] Horizon OC is running: the clocks are left to it\n");
         return;
     }
+    // Kefir's sys-clk leaves alone the modules its profile does not name, so the port sets its rate as without it.
+    // A profile that names memory wins (keep_clocks).
+    sysclk = service_running("sys:clk");
+    if (sysclk) std::printf("[clock] sys-clk is running: a sys-clk profile for memory wins over the port\n");
     if (!hosversionAtLeast(8, 0, 0) || R_FAILED(clkrstInitialize())) {
         std::printf("[clock] no clkrst: the clocks are unchanged\n");
         return;
     }
     clkrst_up = true;
     for (Clock& clock : clocks) {
+        if (clock.wanted == 0) {
+            continue;
+        }
         if (R_FAILED(clkrstOpenSession(&clock.session, clock.module, 3))) {
             std::printf("[clock] no clkrst session for the %s: unchanged\n", clock.name);
             continue;
@@ -191,8 +199,17 @@ void keep_clocks() {
     for (Clock& clock : clocks) {
         u32 now = 0;
         if (clock.set == 0 || R_FAILED(clkrstGetClockRate(&clock.session, &now)) || now >= clock.set) {
+            clock.lowered = false;
             continue;
         }
+        // sys-clk: lower again 2 s after our re-set = its profile (it sets it every tick). The profile wins; the
+        // old rate does not come back on exit either.
+        if (sysclk && clock.lowered) {
+            std::printf("[clock] %s held at %u MHz by a sys-clk profile: left to it\n", clock.name, now / 1000000);
+            clock.set = clock.old = 0;
+            continue;
+        }
+        clock.lowered = true;
         clkrstSetClockRate(&clock.session, clock.set);
         std::printf("[clock] %s was put back to %u MHz: set to %u MHz again\n", clock.name, now / 1000000,
                     clock.set / 1000000);

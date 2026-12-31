@@ -20,10 +20,10 @@ below: symptom, cause, file, fix, how found, date.
 - The game is a 2D side-scroller (HD sprites, large backgrounds, up to 6 players,
   many alpha-blended layers): expect fill-rate and texture bandwidth to matter more
   than draw-call count. Measure before guessing.
-- Clocks: the Xbox ports set CPU 1785 / GPU 768 / memory 1600 MHz through clkrst with
-  a sys-clk / Horizon OC guard (`antoxa2584x/nfsu2-sw` `src/switch_nx.c`, our
-  `D:\git\dev\conker-lr-xbox\src\switch_nx.c`). Reuse that. Since 2026-12-31 the port also asks
-  apm for handheld configuration 0x00020001 (memory 1600), with or without sys-clk.
+- Clocks (owner, 2026-12-31): no overclock. CPU and GPU stay at the system's rates, and the target of
+  60 fps is at those rates. The port sets only memory to 1600 MHz itself (handheld default 1331), through clkrst,
+  also beside sys-clk, as Hard Corps: Uprising does; a sys-clk profile that names memory wins; Horizon OC is left
+  alone. It also asks apm for configuration 0x00020001. Measure without a sys-clk memory override.
 
 ## Toolkit
 
@@ -317,7 +317,7 @@ blind as "Unspecific Author".
   faults), `ui/` (one window on the default nwindow, a UI loop on `appletMainLoop` + a UEvent, paint
   requests from the presenter), `switch_nx.cpp` (SD log `sdmc:/switch/cvhd/cvhd_log.txt`: stdout is a
   memory buffer that the log thread writes and fsyncs twice a second, so no other thread waits for the
-  card; keep file access off the GPU command thread; clkrst 1785/768/1600 MHz with the sys-clk guard, 2 MB thread stacks through
+  card; keep file access off the GPU command thread; memory 1600 MHz through clkrst, 2 MB thread stacks through
   `--wrap=__syscall_thread_create`, 32 MB nvdrv transfer memory, `svcExitProcess` exit, crash register
   dump), `switch_compat.c` (timegm, posix_memalign, affinity/priority shims, pread/pwrite, creat, stubs).
 - **GCC pitfalls found:** (1) `__attribute__((alias))` *before* `extern "C"` is silently ignored by GCC
