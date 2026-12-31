@@ -517,10 +517,11 @@ class Deko3dCommandProcessor : public CommandProcessor {
       if (FILE* tf = std::fopen((debug_dir + "dk_trace").c_str(), "r")) {  // optional: the first swap to trace
         unsigned n = 0;
         char word[8] = {};
-        if (std::fscanf(tf, "%7[a-z]", word) == 1) { trace_on_mip_ = std::strcmp(word, "mip") == 0; trace_any_ = std::strcmp(word, "any") == 0; trace_slow_ = std::strcmp(word, "slow") == 0; }  // mip: the first mip-only frame; any: no draw-count gate (menus); slow: the first frame after the time while the GPU needs 20+ ms a frame
+        if (std::fscanf(tf, "%7[a-z]", word) == 1) { trace_on_mip_ = std::strcmp(word, "mip") == 0; trace_any_ = std::strcmp(word, "any") == 0; trace_slow_ = std::strcmp(word, "slow") == 0; }  // mip: the first mip-only frame; any: no draw-count gate (menus); slow: see Tracing()
         if (std::fscanf(tf, "%u", &n) == 1) trace_min_swap_ = n;
         if (std::fscanf(tf, "%u", &n) == 1) trace_second_ = n;  // optional: a second frame to trace, seconds (or, with a first time of 0, swaps after the first ring-full event)
         std::fclose(tf);
+        if (trace_slow_) { if (trace_second_) slow_ms_ = trace_second_; trace_second_ = 0; }  // "slow <seconds> <ms>"
         if (trace_min_swap_ == 0 && trace_second_) { trace_after_full_ = trace_second_; trace_second_ = 0; }
       }
     }
@@ -750,7 +751,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       if (tcount < 32) tnames[tcount++] = TexName{tb.fetch_constant, info.memory.base_address, tex->width, tex->height};
     }
     const bool first_texset = FirstTime(texset_key ^ 0x7061697274657800ull);
-    if (first_texset || (trace_enabled_ && !traced_)) {
+    if (first_texset || Tracing()) {
       for (uint32_t i = 0; i < tcount; i++) {
         char t[48];
         std::snprintf(t, sizeof(t), " tf%u=%08X(%ux%u)", tnames[i].fc, tnames[i].base, tnames[i].w, tnames[i].h);
@@ -796,7 +797,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
                 uint32_t(bc.alpha_srcblend), uint32_t(bc.alpha_destblend), uint32_t(bc.alpha_comb_fcn), uint32_t(mask.write_alpha0));
       }
       if (skip) {
-        if (trace_enabled_ && !traced_) trace_lines_.emplace_back("empty layer, draw skipped:" + bound_textures);
+        if (Tracing()) trace_lines_.emplace_back("empty layer, draw skipped:" + bound_textures);
         return true;
       }
     }
@@ -853,7 +854,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       if (fetch.size * 4 >= sizeof(quad) && ::cvhd::IsViewportRect(quad)) {
         const float zero[4] = {0, 0, 0, 0};
         dkCmdBufClearColor(cmd, 0, DkColorMask_A, zero);
-        if (trace_enabled_ && !traced_) trace_lines_.emplace_back("empty layer, alpha cleared:" + bound_textures);
+        if (Tracing()) trace_lines_.emplace_back("empty layer, alpha cleared:" + bound_textures);
         return true;
       }
     }
@@ -970,7 +971,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       dkCmdBufDraw(cmd, prim, index_count, 1, 0, 0);
     }
     Step(f, 'd', frame_draws_);
-    if (trace_enabled_ && !traced_) {
+    if (Tracing()) {
       // One line per draw of a gameplay frame (file sdmc:/switch/cvhd/dk_trace): what the HP/MP bar and the
       // scaled sprites are drawn with.
       std::string verts;
@@ -1076,10 +1077,9 @@ class Deko3dCommandProcessor : public CommandProcessor {
     }
     // Debug readback at two swaps: what the images hold (uniform colour = a broken stage).
     std::vector<std::pair<std::string, uint32_t>> dumps;
-    const bool trace_frame = trace_enabled_ && !traced_ &&
-        (trace_on_mip_ ? frame_mip_only_ : trace_min_swap_ == 0 ? (ring_full_swap_ && swaps_ + 1 >= ring_full_swap_ + trace_after_full_ && frame_big_tex_ && frame_draws_ > 250)
-                              : (NowMs() - trace_start_ms_ >= trace_min_swap_ * 1000.0 &&
-                                 (trace_slow_ ? last_gpu_ms_ > 20 : trace_any_ || frame_draws_ > 440)));
+    const bool trace_frame = Tracing() &&
+        (trace_on_mip_ ? frame_mip_only_ : trace_min_swap_ == 0 && !trace_slow_ ? (ring_full_swap_ && swaps_ + 1 >= ring_full_swap_ + trace_after_full_ && frame_big_tex_ && frame_draws_ > 250)
+                              : (NowMs() - trace_start_ms_ >= trace_min_swap_ * 1000.0 && (trace_slow_ || trace_any_ || frame_draws_ > 440)));
     if (trace_frame) {
       traced_ = true;
       if (trace_second_) { traced_after_ = true; trace_min_swap_ = trace_second_; trace_second_ = 0; traced_ = false; }
@@ -1087,7 +1087,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
       for (const std::string& l : trace_lines_) Log("  %s", l.c_str());
     }
     trace_lines_.clear();
-    if (trace_frame || (dump_images_ && (swaps_ + 1 == 120 || swaps_ + 1 == 600 || swaps_ + 1 == 2400))) {
+    // "slow" traces only the draw list and step times: the images stop the game for a minute.
+    if ((trace_frame && !trace_slow_) || (dump_images_ && (swaps_ + 1 == 120 || swaps_ + 1 == 600 || swaps_ + 1 == 2400))) {
       auto queue_dump = [&](const char* what, HostImage* img) {
         if (!img) return;
         const bool is16 = img->format == DkImageFormat_RGB5A1_Unorm || img->format == DkImageFormat_R16_Unorm || img->format == DkImageFormat_RGB565_Unorm;
@@ -1208,7 +1209,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
 #ifdef CVHD_DK_GL
     FlushTextureDumps();
 #endif
-    if (!dumps.empty()) {
+    if (trace_frame || !dumps.empty()) {
       dkQueueWaitIdle(queue_);
       if (trace_frame) LogSteps(f);
       for (auto& d : dumps) {
@@ -1449,10 +1450,17 @@ class Deko3dCommandProcessor : public CommandProcessor {
     f.vs_uni_shader = f.ps_uni_shader = nullptr;
   }
 
+  // Is this frame's trace collected? dk_trace word "slow": only after its time and while the last read frame's GPU
+  // time is over its ms, so the frames before cost nothing and the game keeps its normal speed.
+  bool Tracing() {
+    return trace_enabled_ && !traced_ &&
+           (!trace_slow_ || (last_gpu_ms_ > slow_ms_ && NowMs() - trace_start_ms_ >= trace_min_swap_ * 1000.0));
+  }
+
   // The traced frame: a GPU timestamp after a step. The draws overlap on the GPU, so a step's time is how much later
   // it ends than the step before it.
   void Step(Frame& f, char kind, uint32_t n) {
-    if (!trace_enabled_ || traced_) return;
+    if (!Tracing()) return;
     const uint32_t off = f.data.Alloc(16, 16);
     if (off == UINT32_MAX) return;
     dkCmdBufReportCounter(f.cmdbuf, DkCounter_Timestamp, f.data.gpu + off);
@@ -2461,6 +2469,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
   bool frame_mip_only_ = false, trace_on_mip_ = false;  // a texture without its base level was fetched in this frame
   bool traced_after_ = false;
   bool trace_slow_ = false;  // dk_trace word "slow"
+  uint32_t slow_ms_ = 16;    // its GPU time limit (60 fps is 16.7 ms; level 1 needs about 12 before its entry)
   double last_gpu_ms_ = 0;   // of the last read frame (2 behind the one being built)
   std::string debug_dir_;
   std::vector<std::string> trace_lines_;
