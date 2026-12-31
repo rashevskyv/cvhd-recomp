@@ -8,7 +8,7 @@ Windows builds as well (the SDK's Vulkan renderer), built on the [ReXGlue SDK](h
 >
 > - **Switch: 60 fps at stock CPU and GPU clocks**, measured in handheld mode on six test levels of one console.
 >   The port raises the memory clock to 1600 MHz and overclocks nothing. Docked mode is not measured yet. Level 1
->   can drop one frame or two just after you enter it.
+>   has a short hitch just after you enter it (one frame of up to 66 ms).
 > - **No multiplayer.** The Xbox 360 game has online play through Xbox LIVE only and no local co-op. The port
 >   cannot do either. Only one controller is used.
 > - **Very little testing.** Only a few hours of single-player were played, on one console. Most stages, all
