@@ -768,14 +768,26 @@ class Deko3dCommandProcessor : public CommandProcessor {
     // target and with no depth write, changes nothing.
     // ponytail: the sampler is not looked at. The game samples these layers clamp-to-edge; a clamp-to-border sampler
     // with a visible border colour would need a check here.
-    if (ps->ucode_data_hash() == 0x430B7499374DB49Full && ps->slot_bindings.size() == 1 && last_tex && last_tex->flat.ColorIsZero() &&
-        last_tex->flat.Covers({0, 0, last_tex->width, last_tex->height}) && !(dc.z_enable && dc.z_write_enable)) {
+    if (ps->ucode_data_hash() == 0x430B7499374DB49Full && last_tex) {
       const auto bc = regs.Get<reg::RB_BLENDCONTROL>();
       auto keeps = [](xenos::BlendFactor f) {
         return f == xenos::BlendFactor::kOne || f == xenos::BlendFactor::kOneMinusSrcAlpha || f == xenos::BlendFactor::kOneMinusSrcColor;
       };
-      if (keeps(bc.color_destblend) && keeps(bc.alpha_destblend) && bc.color_comb_fcn == xenos::BlendOp::kAdd &&
-          bc.alpha_comb_fcn == xenos::BlendOp::kAdd) {
+      const bool covers = last_tex->flat.Covers({0, 0, last_tex->width, last_tex->height});
+      const bool skip = ps->slot_bindings.size() == 1 && covers && last_tex->flat.ColorIsZero() && !(dc.z_enable && dc.z_write_enable) &&
+                        keeps(bc.color_destblend) && keeps(bc.alpha_destblend) && bc.color_comb_fcn == xenos::BlendOp::kAdd &&
+                        bc.alpha_comb_fcn == xenos::BlendOp::kAdd;
+      {
+        // Every term, once per image and outcome: a skip that never fires shows which one stops it.
+        char key[64];
+        std::snprintf(key, sizeof(key), "composite %08X %d%d %08X", last_tex->guest_base, covers, skip, bc.value);
+        LogOnce(key, "composite of %08X (%ux%u): skip %d; %zu tf, flat colour %g %g %g %g in %zu rects, covers %d, z %u/%u, blend %u/%u op %u alpha %u/%u op %u",
+                last_tex->guest_base, last_tex->width, last_tex->height, skip, ps->slot_bindings.size(), last_tex->flat.color[0],
+                last_tex->flat.color[1], last_tex->flat.color[2], last_tex->flat.color[3], last_tex->flat.rects.size(), covers, dc.z_enable,
+                dc.z_write_enable, uint32_t(bc.color_srcblend), uint32_t(bc.color_destblend), uint32_t(bc.color_comb_fcn),
+                uint32_t(bc.alpha_srcblend), uint32_t(bc.alpha_destblend), uint32_t(bc.alpha_comb_fcn));
+      }
+      if (skip) {
         if (trace_enabled_ && !traced_) trace_lines_.emplace_back("empty layer, draw skipped:" + bound_textures);
         return true;
       }
@@ -1174,12 +1186,19 @@ class Deko3dCommandProcessor : public CommandProcessor {
         uint32_t w = 0, h = 0;
         std::sscanf(d.first.c_str() + d.first.rfind(' ') + 1, "%ux%u", &w, &h);
         const uint32_t* px = reinterpret_cast<const uint32_t*>(f.staging.cpu + d.second);
+        // A 16-bit image has half the bytes: read as 32-bit it ran past the staging block and crashed.
+        const bool is16 = d.first.find("[1555]") != std::string::npos || d.first.find("[r16]") != std::string::npos ||
+                          d.first.find("[565]") != std::string::npos;
+        auto at = [&](uint32_t y, uint32_t x) -> uint32_t {
+          if (!w || !h) return 0;
+          return is16 ? reinterpret_cast<const uint16_t*>(px)[y * w + x] : px[y * w + x];
+        };
         std::unordered_set<uint32_t> distinct;
         for (uint32_t y = 0; y < 16 && h; y++)
-          for (uint32_t x = 0; x < 16 && w; x++) distinct.insert(px[(y * h / 16) * w + x * w / 16]);
+          for (uint32_t x = 0; x < 16 && w; x++) distinct.insert(at(y * h / 16, x * w / 16));
         Log("dump at swap #%u: %s: %zu distinct colours in a 16x16 grid; pixels %08X %08X %08X %08X %08X", swaps_ + 1,
-            d.first.c_str(), distinct.size(), w && h ? px[0] : 0, w && h ? px[(h / 4) * w + w / 4] : 0,
-            w && h ? px[(h / 2) * w + w / 2] : 0, w && h ? px[(3 * h / 4) * w + 3 * w / 4] : 0, w && h ? px[(h - 1) * w + w - 1] : 0);
+            d.first.c_str(), distinct.size(), at(0, 0), at(h / 4, w / 4), at(h / 2, w / 2), at(3 * h / 4, 3 * w / 4),
+            at(h ? h - 1 : 0, w ? w - 1 : 0));
         if (trace_frame && w && h) {
           // The traced frame's images as PPM files next to the shader directory: dump/<n>.ppm (names in the log).
           static uint32_t dump_index = 0;
