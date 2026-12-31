@@ -766,6 +766,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
     // The game composites its effect layers over the frame also when nothing was drawn into them (about 1 ms of a
     // whole-castle frame). Its copy shader over a transparent black image, blended so that a zero source keeps the
     // target and with no depth write, changes nothing.
+    // ponytail: the sampler is not looked at. The game samples these layers clamp-to-edge; a clamp-to-border sampler
+    // with a visible border colour would need a check here.
     if (ps->ucode_data_hash() == 0x430B7499374DB49Full && ps->slot_bindings.size() == 1 && last_tex && last_tex->flat.ColorIsZero() &&
         last_tex->flat.Covers({0, 0, last_tex->width, last_tex->height}) && !(dc.z_enable && dc.z_write_enable)) {
       const auto bc = regs.Get<reg::RB_BLENDCONTROL>();
