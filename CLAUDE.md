@@ -2384,3 +2384,19 @@ the title screen dropped from 38 to 33 fps too (0.171). Check `uptime` in WSL be
 - **Open, needs a console**: everything at run time. First the 3 GB heap, the start of the Vulkan device, the speed (the same
   renderer gave 2.1 fps on the Switch 1 with NVK), a second start after an exit. A guest interrupt handler that never
   returns can still hang the exit. An `abort` on the main thread leaves the Vulkan device open.
+
+### 2026-12-31: A and B were exchanged everywhere; now only in the menus (0.412)
+
+- **Symptom** (user, after 0.409): in play the buttons did not match the Xbox positions; jump sat on the right button.
+- **Cause**: 426fdbe (shipped in 0.353 and 0.409) swapped A and B in the pad driver, for menus and play alike. The user
+  wants the exchange in menus only. In play a Switch button acts as the Xbox button at the same place: B = Xbox A,
+  A = B, Y = X, X = Y.
+- **Fix**: the driver maps every button by position (`switch/host/input/nx_input_driver.cpp`). The menus exchange the
+  game's actions 13 (360 A) and 14 (360 B) in its own button queries (`switch/host/include/rex/nx_menu_ab.h`, hooks in
+  `src/guest_hooks.cpp`, Switch only); the four ranges that read the configured buttons, and every DLL module, keep the
+  pad's bits. The artwork follows (`switch/host/nx_glyphs.cpp`, a hook on the binding picture).
+- **Watch**: the ranges are addresses of the title-update exe and need `lr`, so `skip_lr` breaks them.
+- **Check**: `tools/nx_menu_ab_test.cpp` (host), a static review; the user checked 0.412.79fc1f9+ on the console and
+  approved it (which screens: not recorded). Open: menu functions reached only through pointers (`sub_8240FA38`,
+  `sub_82413978`, `sub_82426768`) count as menus by address, so look there first if one screen has the buttons wrong;
+  old replays were not checked; in `pad.txt` the token `A` is the 360's A, which a menu now reads as B (cancel).
