@@ -298,6 +298,12 @@ extern "C" void rex_nx_waited_add(u64 ticks) {
     if (slot >= 0) rex_nx_waited_ticks[slot] += ticks;
 }
 
+// nx_guest_lock.h: once per waiter, after 1 s.
+extern "C" void rex_nx_lock_stuck(const void* word) {
+    std::printf("[nx] guest spin lock: a wait is over 1 s (word %p)\n", word);
+    std::fflush(stdout);
+}
+
 // One line per 2 s: each thread's busy time (wall minus the waits) per presented frame, and the share of
 // the period. Comparable between Eden and the console as "work per frame", unlike the fps.
 void print_busy_profile(u64 period_ticks, unsigned frames) {

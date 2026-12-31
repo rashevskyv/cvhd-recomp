@@ -108,13 +108,14 @@ extern "C" void __imp__sub_82615358(PPCContext& __restrict, uint8_t*);  // cvhd_
 #include "guest_orig.inc"
 extern "C" void __imp__sub_8261B130(PPCContext& __restrict ctx, uint8_t* base) { orig_8261B130(ctx, base); }
 #endif
-// the job hooks of guest_hooks.cpp: the switches, and the two OS calls of the lock's waiter (never made here)
+// the job hooks of guest_hooks.cpp: the switches, and the outside calls of the lock's waiter (never made here)
 #include "../switch/host/include/rex/nx_guest_lock.h"
 extern "C" {
 int rex_nx_fast_lock = 1, rex_nx_batch0_first = 1;
 }
 #ifdef __SWITCH__
 extern "C" void rex_nx_waited_add(unsigned long long) {}
+extern "C" void rex_nx_lock_stuck(const void*) {}
 void svcSleepThread(s64) {}
 #endif
 #ifndef SHIPPED

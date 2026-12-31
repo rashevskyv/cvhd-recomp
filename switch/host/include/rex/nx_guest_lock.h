@@ -6,16 +6,21 @@
 // in the same three steps as __wrap_rmutexLock (switch_compat.c): spin 20 us, yield with core migration up to 500 us,
 // then sleep 20 us in a loop.
 #include <cstdint>
-#include <cstdio>
 #ifdef __SWITCH__
 #include <switch.h>
 extern "C" void rex_nx_waited_add(unsigned long long ticks);  // switch_nx.cpp: a wait is not work
+// switch_nx.cpp: a lock that nobody releases freezes the game with no other sign, so a wait over 1 s says so
+extern "C" void rex_nx_lock_stuck(const void* word);
 #else
 #include <chrono>
+#include <cstdio>
 #include <thread>
+inline uint32_t g_nx_lock_stuck;  // the PC test counts the reports
+inline void rex_nx_lock_stuck(const void* word) {
+  __atomic_add_fetch(&g_nx_lock_stuck, 1, __ATOMIC_RELAXED);
+  std::printf("[nx] guest spin lock: a wait is over 1 s (word %p)\n", word);
+}
 #endif
-
-inline uint32_t g_nx_lock_stuck;  // waits over 1 s: a lock that nobody releases freezes the game with no other sign
 
 inline void nx_guest_lock(uint32_t* word) {
   constexpr uint32_t kHeld = 0x01000000u;  // guest 1
@@ -41,9 +46,7 @@ inline void nx_guest_lock(uint32_t* word) {
     const uint64_t w = waited();
     if (!said && w > kStuck) {
       said = true;
-      __atomic_add_fetch(&g_nx_lock_stuck, 1, __ATOMIC_RELAXED);
-      std::printf("[nx] guest spin lock: a wait is over 1 s (word %p)\n", static_cast<void*>(word));
-      std::fflush(stdout);
+      rex_nx_lock_stuck(word);
     }
 #ifdef __SWITCH__
     if (w < kSpin) {
