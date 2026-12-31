@@ -887,6 +887,7 @@ bool worker_boost = false;
     std::printf("\n");
     std::fflush(stdout);
     fsync(fileno(stdout));
+    svcSleepThread(100'000'000);  // time for the SDK's async log to write its last lines
     std::abort();
 }
 
@@ -1334,6 +1335,7 @@ extern "C" void __libnx_exception_handler(ThreadExceptionDump* ctx) {
     std::fprintf(stdout, "\n  fp 0x%016llX\n", (unsigned long long)ctx->fp.x);
     std::fflush(stdout);
     fsync(fileno(stdout));
+    svcSleepThread(100'000'000);  // time for the SDK's async log to write its last lines
 }
 
 // Name of the calling thread as registered by the thread-create wrap (xobject.cpp's wait profile).
