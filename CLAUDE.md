@@ -315,8 +315,9 @@ blind as "Unspecific Author".
   256 + 128 + 12 + 64 + 512 MB, the other views folded), `mapped_memory_nx.cpp` (files read into RAM),
   `fiber_nx.cpp` (callee-saved context switch in asm), `exception_handler_nx.cpp` / `seh_nx.cpp` (no
   faults), `ui/` (one window on the default nwindow, a UI loop on `appletMainLoop` + a UEvent, paint
-  requests from the presenter), `switch_nx.cpp` (SD log `sdmc:/switch/cvhd/cvhd_log.txt` flushed and
-  fsync'd twice a second, clkrst 1785/768/1600 MHz with the sys-clk guard, 2 MB thread stacks through
+  requests from the presenter), `switch_nx.cpp` (SD log `sdmc:/switch/cvhd/cvhd_log.txt`: stdout is a
+  memory buffer that the log thread writes and fsyncs twice a second, so no other thread waits for the
+  card; keep file access off the GPU command thread; clkrst 1785/768/1600 MHz with the sys-clk guard, 2 MB thread stacks through
   `--wrap=__syscall_thread_create`, 32 MB nvdrv transfer memory, `svcExitProcess` exit, crash register
   dump), `switch_compat.c` (timegm, posix_memalign, affinity/priority shims, pread/pwrite, creat, stubs).
 - **GCC pitfalls found:** (1) `__attribute__((alias))` *before* `extern "C"` is silently ignored by GCC

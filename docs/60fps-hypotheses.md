@@ -634,3 +634,21 @@ console; an effect that covers the screen must be checked by eye.
   texture phase or the swap. Memory 1600 is not needed for this: V at 2131 had the same on level 5, and old builds
   had single runs like it. Cause open. Candidates, both SD card access on the command thread: `Log()` calls
   `fflush` on every line, and `ReadFpsMode()` calls `unlink` and `access` every 60 swaps.
+
+### 4.10 The 83 ms frames: SD card access on the threads that draw and run the game
+
+- Seconds with a frame over 40 ms go with `Log()` lines for new textures, shaders and images in the same second:
+  Z level 1 had 0 of 5 seconds with no such line, 4 of 40 with 1-4, 11 of 54 with 5-19, 5 of 10 with 20 or more.
+  V level 5: 0 of 15, 4 of 32, 9 of 44, 6 of 11. The other Z runs wrote as many lines and had almost no long
+  frames, so the card is slow only in some launches. This is a correlation, not a proof.
+- The test harness is not the cause: the only console call during the Z level-1 bench was one Capture press, about
+  46 s after level entry. Frames over 34 ms came 6, 6 and 2 in the three 30 s parts; the first part had no call.
+- Three writers on the GPU command thread: `Log()` (`fflush` of `cvhd_log.txt` for every line), the SDK's log
+  (`flush_on(info)`, so each `cp/s:` line, twice a second, went to `cvhd_rex_log.txt`), `ReadFpsMode()`.
+- Fix (`c7b7a56` and the next commit): stdout and stderr are a memory buffer that the log thread writes and fsyncs
+  twice a second; the SDK's file loggers are spdlog async loggers; `vblank60` is read once at start and
+  `record_now` by the log thread. The log thread prints `[nx] log: N card writes in 2 s, longest M ms`.
+- What the fix gives up: the SDK log's lines still in the queue are lost at a fault or a quick exit; the ImGui log
+  console gets no lines on Switch.
+- Gate: a launch in which the card is slow (`longest` 50 ms or more) and no frame over 34 ms. Build Z is run again
+  the same day (levels 1 and 5) to show whether the card is slow at all.
