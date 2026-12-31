@@ -195,6 +195,8 @@ struct HostImage {
   // 720p rendering (handheld): the game's 1920-wide targets and the resolves of them hold 2/3 of
   // the pixels. width/height stay in guest pixels; hw()/hh()/HostRect() are for every call that reaches the GPU.
   bool scaled = false;
+  // Colour images, guest pixels: what is known to be one colour. Every other write resets it (see Resolve).
+  ::cvhd::FlatRegion flat;
   static uint32_t Down(uint32_t v, bool s) { return s ? (v * 2 + 2) / 3 : v; }
   uint32_t hw() const { return Down(width, scaled); }
   uint32_t hh() const { return Down(height, scaled); }
@@ -771,6 +773,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     HostImage* depth = (dc.z_enable || dc.stencil_enable) ? TargetImage(depth_info.depth_base, pitch, DkImageFormat_Z24S8, true) : nullptr;
     if (!color && !depth) { skipped_++; return true; }
     BindTargets(cmd, color, depth);
+    if (color) color->flat.Reset();  // the draw writes it
     uint32_t target_w = color ? color->width : depth->width;
     uint32_t target_h = color ? color->height : depth->height;
 
@@ -1584,6 +1587,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
         r->checked_serial = 0;
         r->guest_base = 0;
         r->edram_base = r->edram_pitch = 0;
+        r->flat.Reset();
         return r;
       }
     }
@@ -1639,6 +1643,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       BindTargets(cmd, img, nullptr);
       dkCmdBufSetScissors(cmd, 0, &sc, 1);
       dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, zero);
+      img->flat.Fill(zero, {0, 0, img->width, img->height});
     }
   }
 
@@ -1732,6 +1737,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       dkCmdBufBarrier(f.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
       dkCmdBufCopyImage(f.cmdbuf, &sv, &sr, &dv, &dr, 0);
       dkCmdBufBarrier(f.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+      resized->flat.Reset();
       resized->from_resolve = img->from_resolve;
       resized->content_serial = img->content_serial;
       resized->checked_serial = img->checked_serial;
@@ -1917,6 +1923,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     dkCmdBufBarrier(f.cmdbuf, DkBarrier_Full, 0);
     dkCmdBufCopyBufferToImage(f.cmdbuf, &cb, &view, &rect, 0);
     dkCmdBufBarrier(f.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+    img.flat.Reset();
     uploads_++;
     upload_bytes_ += bytes;
     if (uploads_ <= 8) Log("texture %s %ux%u %s endian %u at %08X: %u KB uploaded", fi->name, width, height,
@@ -2107,6 +2114,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       const DkScissor hsc = HostRect(sc, color_img ? color_img->scaled : depth_img->scaled);
       dkCmdBufSetScissors(cmd, 0, &hsc, 1);
       if (color_img) dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, color);
+      if (color_img) color_img->flat.Fill(color, {sc.x, sc.y, sc.width, sc.height});
       if (depth_img) dkCmdBufClearDepthStencil(cmd, true, z, 0xFF, 0);
       {
         char key[96];
@@ -2158,7 +2166,22 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (y + h > src->height) h = y < src->height ? src->height - y : 0;
     if (dx + w > dst->width) w = dx < dst->width ? dst->width - dx : 0;
     if (dy + h > dst->height) h = dy < dst->height ? dst->height - dy : 0;
-    if (w && h) {
+    // An area that is one colour needs no copy (the game clears its effect layers and copies them also when nothing
+    // was drawn in them: 3 of 15 ms of a whole-castle frame). The destination is filled once, then left alone.
+    const ::cvhd::Rect from{x, y, w, h}, to{dx, dy, w, h};
+    const char* how = "";
+    if (w && h && src->flat.Covers(from)) {
+      how = ", one colour: nothing to do";
+      if (!dst->flat.Holds(src->flat.color, to)) {
+        how = ", one colour: filled";
+        BindTargets(cmd, dst, nullptr);
+        const DkScissor hd = HostRect({dx, dy, w, h}, dst->scaled);
+        dkCmdBufSetScissors(cmd, 0, &hd, 1);
+        dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, src->flat.color);
+        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        dst->flat.Fill(src->flat.color, to);
+      }
+    } else if (w && h) {
       DkImageView sv, dv;
       dkImageViewDefaults(&sv, &src->image);
       dkImageViewDefaults(&dv, &dst->image);
@@ -2168,14 +2191,18 @@ class Deko3dCommandProcessor : public CommandProcessor {
       dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
       dkCmdBufCopyImage(cmd, &sv, &sr, &dv, &dr, 0);
       dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+      dst->flat.Reset();
     }
     if (info.IsClearingColor()) {
-      BindTargets(cmd, src, nullptr);
-      const DkScissor sc = HostRect({x, y, w, h}, src->scaled);
-      dkCmdBufSetScissors(cmd, 0, &sc, 1);
       uint32_t c = info.rb_color_clear;
-      float color[4] = {((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, (c & 0xFF) / 255.0f, ((c >> 24) & 0xFF) / 255.0f};
-      dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, color);
+      const float color[4] = {((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, (c & 0xFF) / 255.0f, ((c >> 24) & 0xFF) / 255.0f};
+      if (!src->flat.Holds(color, from)) {
+        BindTargets(cmd, src, nullptr);
+        const DkScissor sc = HostRect({x, y, w, h}, src->scaled);
+        dkCmdBufSetScissors(cmd, 0, &sc, 1);
+        dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, color);
+        src->flat.Fill(color, from);
+      }
     }
     {
       // Every distinct resolve (source rect, destination and offset) once: the frame structure.
@@ -2187,8 +2214,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
     }
     if (trace_enabled_ && !traced_) {
       char s[128];
-      std::snprintf(s, sizeof(s), "resolve r%u after d%u: EDRAM %u rect %u,%u %ux%u -> %08X at %u,%u%s", frame_resolves_, frame_draws_,
-                    info.color_edram_info.base_tiles, x, y, w, h, info.copy_dest_base, dx, dy, info.IsClearingColor() ? ", then cleared" : "");
+      std::snprintf(s, sizeof(s), "resolve r%u after d%u: EDRAM %u rect %u,%u %ux%u -> %08X at %u,%u%s%s", frame_resolves_, frame_draws_,
+                    info.color_edram_info.base_tiles, x, y, w, h, info.copy_dest_base, dx, dy, info.IsClearingColor() ? ", then cleared" : "", how);
       trace_lines_.emplace_back(s);
     }
     Step(f, 'r', frame_resolves_);
