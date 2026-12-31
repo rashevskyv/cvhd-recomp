@@ -347,6 +347,11 @@ thread. The share of frames is the bench line `<=17 ms`.
 | A, all | 2 | **60.0 / 59.9 / 59.9** | 99.2 / 99.2 / 99.3 | 6.44 / 6.39 / 6.35 | 0.21 |
 | A, all | 5 | 60.0 | 99.3 | 5.68 | 0.16 |
 | A, all, 30 s each | 1, 7, 8 | 60.0 | 99.5 / 98.9 / 99.2 | 5.96 / 6.48 / 4.27 | 0.17 / 0.18 / 0.10 |
+| A, all, second series | 0 | 59.9 / 59.9 | 99.0 / 99.1 | | |
+| A, all, second series | 1 | 59.9 / 60.0 | 99.2 / 99.3 | | |
+| A, all, second series | 5 | 60.0 / 60.0 | 99.2 / 99.1 | | |
+| A, all, second series | 7 | 59.8 / 59.9 | 98.9 / 98.9 | | |
+| A, all, second series | 8 | 60.0 / 60.0 | 99.0 / 99.0 | | |
 | A, base (all three off) | 0 | 59.8 | 99.0 | 6.46 | 0.18 |
 | A, base | 2 | 55.5 / 55.5 | 91.1 / 91.2 | 6.66 / 6.62 | 0.21 |
 | A, lock only | 2 | 59.9 | 99.1 | 6.37 | 0.21 |
@@ -439,14 +444,17 @@ Open points:
 
 ### 4.4 What the package A series does not prove
 
-Two Opus agents checked the pictures and attacked the claim. "60 fps reached" is **not** proven yet. Four blockers:
+Two Opus agents checked the pictures and attacked the claim. "60 fps reached" is **not** proven yet. Three blockers:
 
 1. Memory ran at 2131 MHz. Stock is 1331 handheld. The source is the global profile `[A111111111111111]` in
    `sdmc:/config/sys-clk/config.ini` (all four handheld values and `docked_mem`).
 2. No docked run. No number for 1080p.
 3. The bench hardly plays. The hero stays in the first room and strikes the air. The numbers describe the start of
    a level, not the level. No boss, crowd, death, stage end, second stage load, pause, sleep or HOME.
-4. Levels 1, 7 and 8 had one 30 s run each (a hang check). Levels 1 and 7 are as heavy as level 2 (W 44.7-44.8).
+
+Closed by the second series (10 runs, 90 s, two on each of levels 0, 1, 5, 7, 8; no crash, no error line): all six
+levels are at 59.8-60.0 fps with 98.9 % or more of the frames in time **at their start**. Levels 1 and 7 are as heavy
+as level 2 (W 44-46). 12 screenshots of levels 1, 5, 7 and 8 show nothing wrong. Late seconds: 2-13 of 89.
 
 Also say with any claim:
 - A new install runs at **30 fps** (`switch/host/nx_menu.cpp:31`). The player sets FRAME RATE to 60.
