@@ -606,3 +606,31 @@ console; an effect that covers the screen must be checked by eye.
 - Not run on Y: levels 1, 5, 8, and 1080p docked. "Layer in use, then empty again" still never ran on the console.
 - A `dk_trace` run holds the picture still for about a minute while it writes 200+ images. Tell the user first: on Y's
   first run it looked like a hang and the game was closed.
+
+### 4.9 Build Z: the port asks for handheld memory 1600 MHz
+
+- Z (`891553f`) asks apm for configuration `0x00020001` (CPU 1020, GPU 307.2, memory 1600) in `raise_clocks()`.
+  Without sys-clk the port already set memory 1600 through clkrst, together with CPU 1785 and GPU 768.
+  With sys-clk and no memory override it set nothing, so memory stayed at 1331.
+- The test forced memory to 1600 with a temporary per-title sys-clk section, restored after it (crc32 436ed680).
+  So the run does not prove that the apm request alone gives 1600 MHz. The sys-clk log shows `0x00020001` at the
+  start of all six runs, so the request is applied.
+- All six levels, `90 zoom`, one run each, frames in 17 ms (and fps mean), Z at 1600 against the same level at 2131
+  (W; Y on levels 2 and 7):
+
+| level | Z, 1600 MHz | 2131 MHz |
+|---|---|---|
+| 0 | 98.9 % (59.9) | 98.9 % (59.9) |
+| 1 | 98.7 % (59.3) | 99.2 % (60.0) |
+| 2 | 99.1 % (59.9) | 99.2 % (59.9) |
+| 5 | 98.3 % (60.0) | 99.4 % (60.0) |
+| 7 | 98.5 % (59.9) | 98.9 % (59.9) |
+| 8 | 99.3 % (60.0) | 99.0 % (60.0) |
+
+- Cost of 1600 against 2131 on the same GPU code (Y and Z, levels 2 and 7): GPU +0.07 to +0.17 ms a frame; busy
+  time of all threads +1.8 to +3.0 ms (workers most, command thread +0.3 to +0.5, main thread +0.06 to +0.21).
+  Three cores share that sum, so it is not frame time. Memory read latency 130 ns at 2131, 158 ns at 1600.
+- Level 1 lost its fps to 14 frames of 50 to 100 ms (mostly 83), in which the command thread stood still in the
+  texture phase or the swap. Memory 1600 is not needed for this: V at 2131 had the same on level 5, and old builds
+  had single runs like it. Cause open. Candidates, both SD card access on the command thread: `Log()` calls
+  `fflush` on every line, and `ReadFpsMode()` calls `unlink` and `access` every 60 swaps.
