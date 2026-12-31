@@ -565,6 +565,11 @@ configuration. Cells: fps / frames under 17.5 ms, % (a CPU-side sample) / GPU ms
 - **White chests** in U's level 2 whole-castle view: the same chest is white at one moment and normal at another in an
   older build (P1c). It is most likely the game's blink, not yet proven (build V takes a burst of screenshots).
 
+**Late frames** (about 0.5 % in U and V) are single frames. They do not follow the GPU time or the draw load of their
+second. In the seven frame-chain traces of package A (200 frames each), two frames took 33 ms. In both, the command
+thread was off the CPU for 11-13 ms outside a traced wait; what it waits for is not known. Build W's traces are
+fetched for the same check.
+
 **Resolves cost 5.1 ms of every traced frame**, and most of it copies nothing. The game clears its two effect layers
 (1024x600, twice each) and one full-screen surface and copies them before any draw: r0 1.04 ms (1920x1080), r1-r4
 0.57 ms each. Commit `8929f0e` (build V) tracks which parts of a colour image are one colour (`FlatRegion`); such a
