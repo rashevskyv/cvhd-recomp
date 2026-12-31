@@ -144,9 +144,10 @@ void BenchLoad() {
   g_bench.polled_ms = g_bench.start_ms;
   g_bench.sampling = R_SUCCEEDED(threadCreate(&g_bench.sampler, BenchSample, nullptr, nullptr, 0x10000, 0x2C, -2)) &&
                      R_SUCCEEDED(threadStart(&g_bench.sampler));
-  std::printf("[nx] bench: on, stage %d for %u s, %d stage(s) in the list, sampler %s, lateflip %d, yield0 %d\n",
+  std::printf("[nx] bench: on, stage %d for %u s, %d stage(s) in the list, sampler %s, lateflip %d, yield0 %d, roam %d, zoom %d\n",
               g_bench.request.stages[0], g_bench.request.seconds, g_bench.request.count,
-              g_bench.sampling ? "on" : "FAILED", rex_nx_ab_lateflip, rex_nx_ab_yield0);
+              g_bench.sampling ? "on" : "FAILED", rex_nx_ab_lateflip, rex_nx_ab_yield0, g_bench.request.roam,
+              g_bench.request.zoom);
   std::fflush(stdout);
 }
 
@@ -209,8 +210,11 @@ uint16_t BenchPad(int16_t* lx) {
     g_bench.measure = in > kWarmupMs;
     if (in > kWarmupMs + g_bench.request.seconds * 500ull) rex_nx_trace_arm(200);  // once, mid-run
     const uint16_t view = g_bench.request.zoom && NxBenchZoomPress(in) ? X_INPUT_GAMEPAD_RIGHT_THUMB : 0;
+    // The totals so far: the difference of two such lines (and of the done line) is one view's numbers. The sampler
+    // thread writes them meanwhile; a count off by a frame does not matter here.
     if (view && !g_bench.view_down)
-      std::printf("[nx] bench: next camera view at %llu s\n", (unsigned long long)(in / 1000));
+      std::printf("[nx] bench: next camera view at %llu s, so far %u frames, %u in 17 ms, %u in 34 ms, %.1f s\n",
+                  (unsigned long long)(in / 1000), g_bench.frames, g_bench.le17, g_bench.le34, g_bench.total_us / 1e6);
     g_bench.view_down = view != 0;
     if (g_bench.request.roam) {
       const NxBenchMove m = NxBenchRoam(in, stage);
