@@ -6,9 +6,9 @@ Windows builds as well (the SDK's Vulkan renderer), built on the [ReXGlue SDK](h
 
 > **EXPERIMENTAL. READ THIS FIRST.**
 >
-> - **Performance is limited to about 40 fps.** In the 60 fps mode the game runs at 40 to 45 fps and the frame
->   pacing is uneven. The default mode locks the game to 30 fps. The CPU budget is used up: 60 fps is not
->   reachable with this approach on the Switch.
+> - **Switch: 60 fps at stock CPU and GPU clocks**, measured in handheld mode on six test levels of one console.
+>   The port raises the memory clock to 1600 MHz and overclocks nothing. Docked mode is not measured yet. Level 1
+>   can drop one frame or two just after you enter it.
 > - **No multiplayer.** The Xbox 360 game has online play through Xbox LIVE only and no local co-op. The port
 >   cannot do either. Only one controller is used.
 > - **Very little testing.** Only a few hours of single-player were played, on one console. Most stages, all
@@ -126,9 +126,10 @@ To remove a DLC, delete its folder and its `.header` file.
 
 A and B go by their letters: Switch A = Xbox A (confirm), B = B (cancel). X and Y go by position: Switch Y = Xbox X,
 X = Y. In the releases up to 0.324 A and B go by position too (Switch B = Xbox A, A = B). `+` = START, `-` = BACK
-(the game's own menu). **L3 + R3** (press both sticks) opens the port's settings menu: frame rate (60 / 30 / 30 skip),
+(the game's own menu). **L3 + R3** (press both sticks) opens the port's settings menu: frame rate (60 / 30),
 rumble, volume, fps counter, button icons (Switch / Xbox), subweapon exp, exit game. Settings are saved in
-`sdmc:/switch/cvhd/settings.txt`. The default is 30 fps with the fps counter on.
+`sdmc:/switch/cvhd/settings.txt`. The default is 60 fps with the fps counter on. A `settings.txt` from an older
+release keeps its frame rate: set FRAME RATE to 60 in the menu.
 Since 0.353 the picture is 720p in handheld mode and 1080p docked.
 
 **SUBWEAPON EXP** (X1 / X2 / X5 / X10, default X1 = the original game) multiplies the experience that a subweapon or a
@@ -171,7 +172,9 @@ from your `default.xex` and is never stored in this repository. Details: [CLAUDE
 власна копія XBLA-пакета.
 
 **Обмеження:**
-- Режим 60 ще не тримає 60: 37–51 fps за замірами на стокових частотах CPU/GPU. Режим за замовчуванням — 30 fps.
+- Switch: 60 fps на стокових частотах CPU і GPU. Порт сам піднімає лише пам'ять до 1600 МГц. Виміряно в
+  портативному режимі на шести тестових рівнях однієї консолі; у доці ще не вимірювали. 60 fps тепер за
+  замовчуванням; старий `settings.txt` зберігає свою частоту кадрів (меню L3 + R3).
 - Мультиплеєра немає: оригінал грає лише через Xbox LIVE.
 - Тестування дуже мале: можливі графічні артефакти, вильоти, зависання, втрата збережень.
 - Збірки після 0.300 зроблені з title update (потрібні `default.xexp`, `*.dllp` і тека `update/`) і вантажать усі

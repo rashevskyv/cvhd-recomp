@@ -9,8 +9,8 @@ STAGE=${1:?switch stage dir, e.g. /root/cvhd/stage_0.292.6e2c091+}
 WIN=${2:-/mnt/c/proj/cvhd/build-msvc}
 LINUX=/root/cvhd/src/out/build/linux-amd64-release
 SDKOUT=/root/cvhd/rexglue-sdk/out/linux-amd64
-GIT_DIR=/mnt/d/git/dev/cvhd-recomp
-V=$(grep -o '"0\.[0-9]*\.[0-9a-f]*' /root/cvhd/src/out/build/switch/cvhd_version.h | tr -d '"')
+GIT_DIR=$(cd "$(dirname "$0")/.." && pwd)  # README.md of the checkout this script is in
+V=$(grep -o '"0\.[0-9]*\.[0-9a-f]*' "$STAGE/../cvhd_version.h" | tr -d '"')  # the version of the staged NRO
 OUT=/root/cvhd/release/$V
 rm -rf "$OUT"; mkdir -p "$OUT/pkg"; cd "$OUT"
 docs() { cp "$GIT_DIR/README.md" "$1/README.md"; echo "$V" > "$1/VERSION"; }

@@ -672,3 +672,16 @@ console; an effect that covers the screen must be checked by eye.
   used for the first time. Cause not measured.
 - What this does not show: the bench walks and strikes near the start of a level. It meets no boss and no crowd
   deeper in the level. Memory 1600 MHz with AB and docked 1080p are not measured.
+
+### Build AC: memory 1600 MHz, no overclock
+
+- Since `619ebaf` the port raises only the memory clock, to 1600 MHz at most. The CPU stays at 1020 and the GPU at 307 MHz
+  in handheld mode. A sys-clk profile that names memory wins. The older text in this file about 1785 / 768 is history.
+- Console, 2026-12-31, AC (`42c7729`), handheld, the four `handheld_*_mem=2131` lines removed from sys-clk for the
+  test and restored after it (crc32 436ED680). `90 zoom` on levels 1, 5, 0, 2, 7, 8, 1, 1, then two level 1 runs.
+  All ten runs: CPU 1020, GPU 307, memory 1600 MHz; 60.0 fps; no crash. The nine runs without a trace have no window
+  with a frame over 20 ms in the measured 90 s.
+- Level 1 entry hitch: still there. One frame of 34 to 66 ms in the first 10 s (runs 1, 7, 8, 9, 10).
+- Run 10 (`dk_trace` `slow`) traced a slow frame before `stage 1 entered`: the GPU burst, not the frame inside the level.
+- The raise itself was not observed: this console's loader reads 1600 MHz in handheld mode without any profile.
+- Not measured: docked 1080p.
