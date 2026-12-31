@@ -22,7 +22,8 @@ below: symptom, cause, file, fix, how found, date.
   than draw-call count. Measure before guessing.
 - Clocks: the Xbox ports set CPU 1785 / GPU 768 / memory 1600 MHz through clkrst with
   a sys-clk / Horizon OC guard (`antoxa2584x/nfsu2-sw` `src/switch_nx.c`, our
-  `D:\git\dev\conker-lr-xbox\src\switch_nx.c`). Reuse that.
+  `D:\git\dev\conker-lr-xbox\src\switch_nx.c`). Reuse that. Since 2026-12-31 the port also asks
+  apm for handheld configuration 0x00020001 (memory 1600), with or without sys-clk.
 
 ## Toolkit
 

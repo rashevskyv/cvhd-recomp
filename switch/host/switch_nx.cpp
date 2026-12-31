@@ -147,6 +147,14 @@ bool service_running(const char* name) {
 }
 
 void raise_clocks() {
+    // Handheld memory is 1331 MHz by default. Ask the system for its own 1600 MHz configuration (CPU 1020 and
+    // GPU 307 as stock): that is no clock service to fight, so it also holds under sys-clk without a memory
+    // override. The apm session stays open for the life of the process.
+    Result apm_rc = apmInitialize();
+    if (R_SUCCEEDED(apm_rc)) {
+        apm_rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, 0x00020001);
+    }
+    std::printf("[clock] handheld configuration 0x00020001 (memory 1600 MHz): result 0x%x\n", apm_rc);
     // sys-clk and Horizon OC set the clocks themselves; fighting them froze consoles (NFSU2's port).
     if (service_running("sys:clk") || service_running("hoc:clk")) {
         std::printf("[clock] sys-clk or Horizon OC is running: the clocks are left to it\n");
