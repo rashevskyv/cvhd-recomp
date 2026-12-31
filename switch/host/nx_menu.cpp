@@ -25,7 +25,9 @@ const char* const kSettingsPath = "sdmc:/switch/cvhd/settings.txt";
 
 // 360 button bits as the pad driver reports them (rex/input/flags.h).
 constexpr uint16_t kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kStart = 0x0010, kBack = 0x0020,
-                   kLS = 0x0040, kRS = 0x0080, kA = 0x1000, kB = 0x2000;
+                   kLS = 0x0040, kRS = 0x0080,
+                   // The pad maps by position: Switch A (right) is the 360's B, Switch B (bottom) its A.
+                   kConfirm = 0x2000, kCancel = 0x1000;
 constexpr uint16_t kChord = kLS | kRS;  // L3+R3 opens and closes the menu (minus = the 360's BACK opens the game's own menu)
 
 std::atomic<int> g_fps_mode{0}, g_rumble{1}, g_volume{10}, g_fps_counter{1}, g_button_icons{1};  // release defaults: 60 fps (0), fps counter on; volume in steps of 10
@@ -52,6 +54,7 @@ constexpr int kItemCount = int(sizeof(kItems) / sizeof(kItems[0]));
 
 std::mutex g_mutex;
 bool g_open = false, g_loaded = false, g_armed = false;
+bool g_swallow = false;  // buttons held since the menu closed: the game would read them as a new press
 int g_sel = 0;
 uint16_t g_prev = 0;
 uint64_t g_repeat_at = 0;
@@ -246,9 +249,13 @@ extern "C" int rex_nx_menu_input(uint16_t buttons, int16_t lx, int16_t ly) {
       std::printf("[nx] menu: closed\n");
     }
     std::fflush(stdout);
-    return g_open;
+    g_swallow = !g_open;
+    return 1;
   }
-  if (!g_open) return 0;
+  if (!g_open) {
+    g_swallow = g_swallow && buttons;
+    return g_swallow;
+  }
   // Directions repeat while held: first after 350 ms, then every 120 ms.
   const uint16_t dirs = kUp | kDown | kLeft | kRight;
   if (edge & dirs) {
@@ -262,16 +269,17 @@ extern "C" int rex_nx_menu_input(uint16_t buttons, int16_t lx, int16_t ly) {
   if (edge & kDown) g_sel = (g_sel + 1) % kItemCount;
   if (g_sel != sel) g_armed = false;
   if (edge & kLeft) Step(-1);
-  if (edge & (kRight | kA)) {
+  if (edge & (kRight | kConfirm)) {
     if (kItems[g_sel].value) Step(1); else Act();
   }
-  if (edge & (kB | kStart)) {
+  if (edge & (kCancel | kStart)) {
     g_open = false;
+    g_swallow = true;
     Save();
     std::printf("[nx] menu: closed\n");
     std::fflush(stdout);
   }
-  return g_open;
+  return 1;  // the closing frame too
 }
 
 extern "C" int rex_nx_menu_overlay(NxOverlay* ov, const char* fps_text, int out_w, int out_h) {

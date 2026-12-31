@@ -549,4 +549,21 @@ extern "C" void sub_825FFA78(PPCContext& __restrict ctx, uint8_t* base) {
   ctx.lr = lr;
 }
 // END native leaf functions
+
+// A and B are exchanged in the menus only; the pad maps every button by position (nx_menu_ab.h).
+#include "../switch/host/include/rex/nx_menu_ab.h"
+
+// Pressed this frame? r3 = action id.
+extern "C" void __imp__sub_82445228(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_82445228(PPCContext& __restrict ctx, uint8_t* base) {
+  ctx.r3.u64 = NxMenuAction(ctx.r3.u32, uint32_t(ctx.lr));
+  __imp__sub_82445228(ctx, base);
+}
+
+// The same for any pad: the title screen.
+extern "C" void __imp__sub_825C3F18(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_825C3F18(PPCContext& __restrict ctx, uint8_t* base) {
+  ctx.r3.u64 = NxTitleAction(ctx.r3.u32, uint32_t(ctx.lr));
+  __imp__sub_825C3F18(ctx, base);
+}
 #endif

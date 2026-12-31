@@ -23,14 +23,15 @@ namespace {
 
 constexpr DeviceId kPad = static_cast<DeviceId>(0x4E580000);  // "NX"
 
-// A/B by label (Switch A confirms, B cancels); X/Y by position (Switch Y/X sit where the 360's X/Y sit).
+// Every button by position, as on the Xbox pad: Switch B (bottom) = A, A (right) = B, Y (left) = X, X (top) = Y. The
+// menus read A and B exchanged (src/guest_hooks.cpp, nx_menu.cpp), so there Switch A confirms and B cancels.
 struct ButtonMap {
   uint64_t nx;
   uint16_t x360;
 };
 constexpr ButtonMap kButtons[] = {
-    {HidNpadButton_A, X_INPUT_GAMEPAD_A},
-    {HidNpadButton_B, X_INPUT_GAMEPAD_B},
+    {HidNpadButton_B, X_INPUT_GAMEPAD_A},
+    {HidNpadButton_A, X_INPUT_GAMEPAD_B},
     {HidNpadButton_Y, X_INPUT_GAMEPAD_X},
     {HidNpadButton_X, X_INPUT_GAMEPAD_Y},
     {HidNpadButton_Plus, X_INPUT_GAMEPAD_START},
@@ -244,9 +245,10 @@ uint16_t BenchPad(int16_t* lx) {
     g_bench.seen = g;
     g_bench.seen_ms = now;
   }
+  // A = confirm, B = cancel: the guest's menus read the two exchanged.
   const uint16_t bit = g_bench.key == NxBenchKey::Start ? X_INPUT_GAMEPAD_START
-                       : g_bench.key == NxBenchKey::A   ? X_INPUT_GAMEPAD_A
-                       : g_bench.key == NxBenchKey::B   ? X_INPUT_GAMEPAD_B
+                       : g_bench.key == NxBenchKey::A   ? X_INPUT_GAMEPAD_B
+                       : g_bench.key == NxBenchKey::B   ? X_INPUT_GAMEPAD_A
                        : g_bench.key == NxBenchKey::Up  ? X_INPUT_GAMEPAD_DPAD_UP
                        : g_bench.key == NxBenchKey::Down ? X_INPUT_GAMEPAD_DPAD_DOWN
                                                         : 0;
@@ -327,7 +329,7 @@ X_RESULT NXInputDriver::GetDeviceCapabilities(DeviceId id, uint32_t flags, X_INP
 
 // Scheduled presses from sdmc:/switch/cvhd/pad.txt, one per line: "<seconds>:<BUTTON>[+BUTTON][:<hold ms>]"
 // (START BACK A B X Y LB RB LT RT UP DOWN LEFT RIGHT LS RS, the sticks LSUP LSDOWN LSLEFT LSRIGHT RSUP
-// RSDOWN RSLEFT RSRIGHT; the hold defaults to 200 ms), seconds
+// RSDOWN RSLEFT RSRIGHT; the hold defaults to 200 ms; the names are the 360's, so in menus B confirms), seconds
 // from the driver's start. Test automation in Eden and on the console: the keyboard in Eden needs
 // focus, this does not. A "#" starts a comment.
 void NXInputDriver::LoadSchedule() {
