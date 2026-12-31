@@ -477,3 +477,31 @@ Sheets: `E:\conker-data\cvhd-ab\A\picture\`.
 **Decisions of the owner, open.** What "stable 60" means (recommended: 98 % of the frames); one final run at the stock
 memory clock; the default FRAME RATE after that; what to give up if the sum stays short (visual shortcuts, about 96 %,
 or higher clocks on level 2).
+
+### 4.5 Build R: away from the start, and the three camera views
+
+R = `0.380.e7180cf`: A, plus the bench words `roam` (walk through the level) and `zoom` (next camera view at 40 and
+70 s), plus one log line for a lock wait over 1 s. Handheld, CPU 1020 / GPU 307 / memory 2131. 6 runs: no crash, no
+hang, no error line, no lock wait over 1 s, audio underruns 20-24 as in A. Logs: `E:\conker-data\cvhd-ab\R\`.
+
+| run | level | fps | frames <= 17 ms, % | longest, ms |
+|---|---|---|---|---|
+| control, old walk, 90 s | 2 | 60.0 | 99.4 | 33 |
+| control, old walk, 90 s | 0 | 59.9 | 99.2 | 33 |
+| `roam`, level ended at 104 s | 0 | 59.8 | 98.1 | 50 |
+| `roam`, level ended at 134 s | 1 | 59.7 | 98.8 | 33 |
+| `zoom`, 90 s | 0 | 59.9 | 98.8 | 34 |
+| `zoom`, 90 s | 7 | 59.5 | 98.4 | 34 |
+
+`zoom` by view, 30 s each (fps / frames in time). The order on this port: middle (start), close, whole castle.
+
+| view | level 0 | level 7 |
+|---|---|---|
+| middle | 59.9 / 99.2 | 59.9 / 99.2 |
+| close | 59.9 / 99.1 | 59.8 / 99.1 |
+| whole castle | 59.7 / 98.1 | **58.6 / 96.9** |
+
+- **The whole-castle view of level 7 is under 98 %.** It is the weakest spot measured so far.
+- `roam` leaves the start room on both levels, but it sees little of them: 2-3 rooms. On level 1 the hero stops at a
+  wall. Both levels ended early (scene 12) with the HP falling; the log does not say why.
+- The stock-memory run moves from A to R: the control of R matches A.
