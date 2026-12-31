@@ -22,6 +22,8 @@ int main() {
   assert(NxBenchParse(rest, r) && r.roam && !r.zoom && NxBenchParse("90 0", r) && !r.roam && !r.zoom);
   assert(NxBenchParse("90 zoom roam 0 1", r) && r.zoom && r.roam);
   assert(NxBenchRest(r, 1000, rest, sizeof(rest)) && !std::strcmp(rest, "90 @1000 roam zoom 1"));
+  assert(NxBenchParse("90 entry 1 5", r) && r.entry && !r.zoom);
+  assert(NxBenchRest(r, 1000, rest, sizeof(rest)) && !std::strcmp(rest, "90 @1000 entry 5"));
   // the roam walk: both ways, more of it away from the start, chapter 2 mirrored, a blow only when standing or in the air
   int away = 0, back = 0, jumps = 0;
   for (uint64_t ms = 0; ms < 200000; ms += 50) {

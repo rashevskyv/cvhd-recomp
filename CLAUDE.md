@@ -22,8 +22,9 @@ below: symptom, cause, file, fix, how found, date.
   than draw-call count. Measure before guessing.
 - Clocks (owner, 2026-12-31): no overclock. CPU and GPU stay at the system's rates, and the target of
   60 fps is at those rates. The port sets only memory to 1600 MHz itself (handheld default 1331), through clkrst,
-  also beside sys-clk, as Hard Corps: Uprising does; a sys-clk profile that names memory wins; Horizon OC is left
-  alone. It also asks apm for configuration 0x00020001. Measure without a sys-clk memory override.
+  also beside sys-clk (the code of Hard Corps: Uprising with its `clocks=1`); a sys-clk profile that names memory
+  wins; Horizon OC is left alone. It also asks apm for configuration 0x00020001. Measure without a sys-clk memory
+  override. On the owner's console the handheld memory reads 1600 even without that, so it cannot show the raise.
 
 ## Toolkit
 

@@ -30,9 +30,10 @@ struct NxBenchRequest {
   bool lateflip = false, yield0 = false;  // A/B words (nx_trace.h), for every stage of the list
   bool roam = false;                      // walk through the level (NxBenchRoam) instead of the walk near the start
   bool zoom = false;                      // the next camera view every 30 s (NxBenchZoomPress)
+  bool entry = false;                     // the frame-chain trace at the stage's entry instead of mid-run
 };
 
-// "<seconds> [@time] [lateflip] [yield0] [roam] [zoom] <stage> ...", for example "90 0 1 2 5 7 8". No stage = stage 0.
+// "<seconds> [@time] [lateflip] [yield0] [roam] [zoom] [entry] <stage> ...", for example "90 0 1 2 5 7 8". No stage = stage 0.
 inline bool NxBenchParse(const char* line, NxBenchRequest& r) {
   r = NxBenchRequest{};
   char* p = nullptr;
@@ -44,11 +45,13 @@ inline bool NxBenchParse(const char* line, NxBenchRequest& r) {
     const size_t word = std::strcspn(p, " \t\r\n");
     const bool lateflip = word == 8 && !std::strncmp(p, "lateflip", 8), yield0 = word == 6 && !std::strncmp(p, "yield0", 6);
     const bool roam = word == 4 && !std::strncmp(p, "roam", 4), zoom = word == 4 && !std::strncmp(p, "zoom", 4);
-    if (lateflip || yield0 || roam || zoom) {
+    const bool entry = word == 5 && !std::strncmp(p, "entry", 5);
+    if (lateflip || yield0 || roam || zoom || entry) {
       r.lateflip |= lateflip;
       r.yield0 |= yield0;
       r.roam |= roam;
       r.zoom |= zoom;
+      r.entry |= entry;
       p += word;
       continue;
     }
@@ -79,8 +82,8 @@ inline int NxBenchIndex(int suffix) {
 // The request for the runs after this one; false = this was the last stage.
 inline bool NxBenchRest(const NxBenchRequest& r, long long now, char* out, size_t size) {
   if (r.count < 2) return false;
-  int n = std::snprintf(out, size, "%u @%lld%s%s%s%s", r.seconds, now, r.lateflip ? " lateflip" : "",
-                        r.yield0 ? " yield0" : "", r.roam ? " roam" : "", r.zoom ? " zoom" : "");
+  int n = std::snprintf(out, size, "%u @%lld%s%s%s%s%s", r.seconds, now, r.lateflip ? " lateflip" : "",
+                        r.yield0 ? " yield0" : "", r.roam ? " roam" : "", r.zoom ? " zoom" : "", r.entry ? " entry" : "");
   for (int i = 1; i < r.count; i++) n += std::snprintf(out + n, size - n, " %d", r.stages[i]);
   return true;
 }

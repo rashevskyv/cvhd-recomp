@@ -188,6 +188,8 @@ uint16_t BenchPad(int16_t* lx) {
   const bool loaded = g.load == 3 && g.index == NxBenchIndex(stage);
   if (!loaded) g_bench.loaded_ms = 0;
   else if (!g_bench.loaded_ms) g_bench.loaded_ms = now;
+  // Word "entry": record the entry's frames, from the state before play (only the first arm counts).
+  if (g_bench.request.entry && !g_bench.entered_ms && loaded && g.scene >= 10) rex_nx_trace_arm(200);
   // In play: the scene says so; a minute after the load it counts without that (the scene's state is read, not tested).
   if (!g_bench.entered_ms && loaded && (g.scene == 11 || now - g_bench.loaded_ms > 60000)) {
     g_bench.entered_ms = now;

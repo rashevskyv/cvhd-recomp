@@ -120,8 +120,8 @@ bool start_host_thread(Thread* thread, ThreadFunc func, int priority) {
     return R_SUCCEEDED(threadStart(thread));
 }
 #else
-// Handheld memory is 1331 MHz by default: the port sets 1600 MHz itself, as Hard Corps: Uprising does. CPU and GPU
-// stay at the system's rates (no overclock). The old rate comes back on exit.
+// Handheld memory is 1331 MHz by default: the port sets 1600 MHz itself (Hard Corps: Uprising's code with clocks=1).
+// CPU and GPU stay at the system's rates (no overclock). The old rate comes back on exit.
 struct Clock {
     const char* name;
     PcvModuleId module;
@@ -188,9 +188,11 @@ void raise_clocks() {
         const Result rc = clock.old < clock.wanted ? clkrstSetClockRate(&clock.session, clock.wanted) : 0;
         u32 now = 0;
         clkrstGetClockRate(&clock.session, &now);
-        clock.set = now;
+        // Never hold or restore more than the port's own rate: a higher one is a sys-clk profile's, and goes with it.
+        clock.set = now < clock.wanted ? now : clock.wanted;
         std::printf("[clock] %s %u -> %u MHz%s\n", clock.name, clock.old / 1000000, now / 1000000,
                     R_FAILED(rc) ? " (refused)" : "");
+        if (clock.old >= clock.wanted) clock.old = 0;
     }
 }
 

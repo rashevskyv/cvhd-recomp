@@ -517,7 +517,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       if (FILE* tf = std::fopen((debug_dir + "dk_trace").c_str(), "r")) {  // optional: the first swap to trace
         unsigned n = 0;
         char word[8] = {};
-        if (std::fscanf(tf, "%7[a-z]", word) == 1) { trace_on_mip_ = std::strcmp(word, "mip") == 0; trace_any_ = std::strcmp(word, "any") == 0; }  // mip: the first mip-only frame; any: no draw-count gate (menus)
+        if (std::fscanf(tf, "%7[a-z]", word) == 1) { trace_on_mip_ = std::strcmp(word, "mip") == 0; trace_any_ = std::strcmp(word, "any") == 0; trace_slow_ = std::strcmp(word, "slow") == 0; }  // mip: the first mip-only frame; any: no draw-count gate (menus); slow: the first frame after the time while the GPU needs 20+ ms a frame
         if (std::fscanf(tf, "%u", &n) == 1) trace_min_swap_ = n;
         if (std::fscanf(tf, "%u", &n) == 1) trace_second_ = n;  // optional: a second frame to trace, seconds (or, with a first time of 0, swaps after the first ring-full event)
         std::fclose(tf);
@@ -1078,7 +1078,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
     std::vector<std::pair<std::string, uint32_t>> dumps;
     const bool trace_frame = trace_enabled_ && !traced_ &&
         (trace_on_mip_ ? frame_mip_only_ : trace_min_swap_ == 0 ? (ring_full_swap_ && swaps_ + 1 >= ring_full_swap_ + trace_after_full_ && frame_big_tex_ && frame_draws_ > 250)
-                              : (NowMs() - trace_start_ms_ >= trace_min_swap_ * 1000.0 && (trace_any_ || frame_draws_ > 440)));
+                              : (NowMs() - trace_start_ms_ >= trace_min_swap_ * 1000.0 &&
+                                 (trace_slow_ ? last_gpu_ms_ > 20 : trace_any_ || frame_draws_ > 440)));
     if (trace_frame) {
       traced_ = true;
       if (trace_second_) { traced_after_ = true; trace_min_swap_ = trace_second_; trace_second_ = 0; traced_ = false; }
@@ -1419,7 +1420,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       if (gpu_frames_ < 3) Log("gpu timestamps: top %llu/%llu bottom %llu/%llu present %llu %llu", (unsigned long long)r[0],
                                (unsigned long long)r[1], (unsigned long long)r[2], (unsigned long long)r[3], (unsigned long long)p0,
                                (unsigned long long)p1);
-      if (t1 > t0) { t_gpu_ms_ += double(dkTimestampToNs(t1 - t0)) / 1e6; gpu_frames_++; }
+      if (t1 > t0) { last_gpu_ms_ = double(dkTimestampToNs(t1 - t0)) / 1e6; t_gpu_ms_ += last_gpu_ms_; gpu_frames_++; }
       if (p1 > p0) t_present_ms_ += double(dkTimestampToNs(p1 - p0)) / 1e6;
       const uint64_t s0 = r[9] ? r[9] : r[8];
       if (s0 > t0) t_drain_ms_ += double(dkTimestampToNs(s0 - t0)) / 1e6;
@@ -2459,6 +2460,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
   bool frame_big_tex_ = false;  // a stage-sized (4000+ wide) texture was fetched in this frame
   bool frame_mip_only_ = false, trace_on_mip_ = false;  // a texture without its base level was fetched in this frame
   bool traced_after_ = false;
+  bool trace_slow_ = false;  // dk_trace word "slow"
+  double last_gpu_ms_ = 0;   // of the last read frame (2 behind the one being built)
   std::string debug_dir_;
   std::vector<std::string> trace_lines_;
   std::string shader_dir_;
