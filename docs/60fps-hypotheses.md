@@ -343,6 +343,14 @@ thread. The share of frames is the bench line `<=17 ms`.
 | P1c, old rule | 5 | 59.9 | 99.4 | 5.70 | 0.16 |
 | P1b again, in the P1c series | 0 | 59.8 | 99.2 / 99.1 | 6.42 / 6.47 | 0.18 |
 | P1b again, in the P1c series | 2 | 50.3 / 50.6 | 79.9 / 80.4 | 6.63 / 6.57 | 0.21 |
+| **A `76884bd`**, mode all | 0 | 59.9 | 99.2 | 6.33 | 0.18 |
+| A, all | 2 | **60.0 / 59.9 / 59.9** | 99.2 / 99.2 / 99.3 | 6.44 / 6.39 / 6.35 | 0.21 |
+| A, all | 5 | 60.0 | 99.3 | 5.68 | 0.16 |
+| A, all, 30 s each | 1, 7, 8 | 60.0 | 99.5 / 98.9 / 99.2 | 5.96 / 6.48 / 4.27 | 0.17 / 0.18 / 0.10 |
+| A, base (all three off) | 0 | 59.8 | 99.0 | 6.46 | 0.18 |
+| A, base | 2 | 55.5 / 55.5 | 91.1 / 91.2 | 6.66 / 6.62 | 0.21 |
+| A, lock only | 2 | 59.9 | 99.1 | 6.37 | 0.21 |
+| A, batch order only | 2 | 57.5 | 95.1 | 6.60 | 0.21 |
 
 **P1c passes the H13 gate.** Against the same NRO with the old rule, W is 3.6 core-ms less on level 0 and 3.9 on level 2.
 The new rule stays the default. 18 screenshots show no difference in shapes and effects; hair, cloth and chains are too
@@ -409,7 +417,16 @@ How the trace gates are counted (the same way for every claim order; one trace i
 - W of a build with the native lock is not comparable with W of the game's lock: the new lock counts its sleeps as
   waiting. Judge package A on the share of frames, the mean and longest frame, and the convoys.
 
-**Package A, code and review (not yet on the console).** `3d3c1cb` (lock, batch order), `76884bd` (bitmap). Off files:
+**Package A passes its gate on level 2, at memory 2131 MHz and handheld only.** 17 runs, no crash, no hang. Levels 0, 1,
+5, 7 and 8 are at 59.9-60.0 fps too. Trace gates, level 2 (mode all / base / lock only / order only):
+- Convoy groups: **0** in three traces / 4-5 / 0 / 9.
+- `AllocRange`: **13-15 us** a call / 445-560 / 417 / 487. The bitmap does this, not the lock.
+- Draw pass tail: **0.27-0.30 ms** / 1.53-1.56 / 1.56 / 0.26. Wall time of the draw pass 3.30-3.36 ms / 5.3 / 4.34 / 4.44.
+  Batch 0 first gives about 1 ms of margin here, which vsync hides in the fps: lock only is 59.9 fps too.
+- `checkpages`: 0 differences on levels 0 and 2 (the rex logs carry warnings, so an error line would be there). No error
+  line in any rex log. The audio underruns (20-24) are from the start and do not move during play.
+
+**Package A, code and review.** `3d3c1cb` (lock, batch order), `76884bd` (bitmap). Off files:
 `slowlock`, `oldorder`, `oldpages`; `checkpages` compares both page searches. Tests: hook differential test on aarch64,
 lock test with 4 threads, 1.8 million page searches against the SDK loop. An Opus review found no proven defect.
 Open points:
