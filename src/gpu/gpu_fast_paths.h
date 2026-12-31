@@ -54,6 +54,18 @@ struct FlatRegion {
   }
 };
 
+// True when three vertices of x, y, u, v are three different corners of the [-1, 1] square: as a rectangle list they
+// cover the whole viewport.
+inline bool IsViewportRect(const float (&v)[12]) {
+  uint32_t corners = 0;
+  for (int i = 0; i < 3; i++) {
+    const float x = v[i * 4], y = v[i * 4 + 1];
+    if ((x != 1.0f && x != -1.0f) || (y != 1.0f && y != -1.0f)) return false;
+    corners |= 1u << ((x > 0) + 2 * (y > 0));
+  }
+  return __builtin_popcount(corners) == 3;
+}
+
 // A run of consecutive float constants a shader reads; start counts from its type's block of 256.
 struct ConstRun {
   uint16_t start, count;

@@ -74,5 +74,11 @@ int main() {
   assert(!layer.Covers({0, 0, 1024, 600}));
   layer.Fill(colors[0], {0, 0, 960, 592});
   assert(layer.Holds(colors[0], {0, 0, 1024, 600}) && !layer.Holds(colors[1], {0, 0, 1024, 600}));
+
+  // The game's composite quad (as traced), then: a repeated corner, a half screen.
+  const float quad[12] = {-1, -1, 0, 1, -1, 1, 0, 0, 1, -1, 1, 1};
+  const float twice[12] = {-1, -1, 0, 1, -1, -1, 0, 0, 1, -1, 1, 1};
+  const float half[12] = {-1, -1, 0, 1, -1, 0, 0, 0, 1, -1, 1, 1};
+  assert(cvhd::IsViewportRect(quad) && !cvhd::IsViewportRect(twice) && !cvhd::IsViewportRect(half));
   std::puts("gpu_fast_paths_test: ok");
 }

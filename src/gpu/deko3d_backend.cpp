@@ -765,27 +765,34 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (!textures_ok) { skipped_++; return true; }
     // The game composites its effect layers over the frame also when nothing was drawn into them (about 1 ms of a
     // whole-castle frame). Its copy shader over a transparent black image, blended so that a zero source keeps the
-    // target and with no depth write, changes nothing.
+    // colour and with no depth write, can only change the frame's alpha: keep it (skip the draw) or set it to 0 (the
+    // game's case; a clear of alpha alone does that, below, once the targets are bound). Frame copies are sampled with
+    // their alpha, so it is not left stale.
     // ponytail: the sampler is not looked at. The game samples these layers clamp-to-edge; a clamp-to-border sampler
     // with a visible border colour would need a check here.
+    bool empty_layer_zeroes_alpha = false;
     if (ps->ucode_data_hash() == 0x430B7499374DB49Full && last_tex) {
       const auto bc = regs.Get<reg::RB_BLENDCONTROL>();
       auto keeps = [](xenos::BlendFactor f) {
         return f == xenos::BlendFactor::kOne || f == xenos::BlendFactor::kOneMinusSrcAlpha || f == xenos::BlendFactor::kOneMinusSrcColor;
       };
       const bool covers = last_tex->flat.Covers({0, 0, last_tex->width, last_tex->height});
-      const bool skip = ps->slot_bindings.size() == 1 && covers && last_tex->flat.ColorIsZero() && !(dc.z_enable && dc.z_write_enable) &&
-                        keeps(bc.color_destblend) && keeps(bc.alpha_destblend) && bc.color_comb_fcn == xenos::BlendOp::kAdd &&
-                        bc.alpha_comb_fcn == xenos::BlendOp::kAdd;
+      // from_resolve: bound with the identity swizzle, so no channel reads as a constant one.
+      const bool keeps_colour = ps->slot_bindings.size() == 1 && last_tex->from_resolve && covers && last_tex->flat.ColorIsZero() &&
+                                !(dc.z_enable && dc.z_write_enable) && keeps(bc.color_destblend) &&
+                                bc.color_comb_fcn == xenos::BlendOp::kAdd;
+      const bool alpha_add = bc.alpha_comb_fcn == xenos::BlendOp::kAdd;
+      const bool skip = keeps_colour && (!mask.write_alpha0 || (alpha_add && keeps(bc.alpha_destblend)));
+      empty_layer_zeroes_alpha = keeps_colour && !skip && alpha_add && bc.alpha_destblend == xenos::BlendFactor::kZero;
       {
         // Every term, once per image and outcome: a skip that never fires shows which one stops it.
         char key[64];
-        std::snprintf(key, sizeof(key), "composite %08X %d%d %08X", last_tex->guest_base, covers, skip, bc.value);
-        LogOnce(key, "composite of %08X (%ux%u): skip %d; %zu tf, flat colour %g %g %g %g in %zu rects, covers %d, z %u/%u, blend %u/%u op %u alpha %u/%u op %u",
-                last_tex->guest_base, last_tex->width, last_tex->height, skip, ps->slot_bindings.size(), last_tex->flat.color[0],
-                last_tex->flat.color[1], last_tex->flat.color[2], last_tex->flat.color[3], last_tex->flat.rects.size(), covers, dc.z_enable,
-                dc.z_write_enable, uint32_t(bc.color_srcblend), uint32_t(bc.color_destblend), uint32_t(bc.color_comb_fcn),
-                uint32_t(bc.alpha_srcblend), uint32_t(bc.alpha_destblend), uint32_t(bc.alpha_comb_fcn));
+        std::snprintf(key, sizeof(key), "composite %08X %d%d%d %08X", last_tex->guest_base, covers, skip, empty_layer_zeroes_alpha, bc.value);
+        LogOnce(key, "composite of %08X (%ux%u): skip %d, alpha only %d; %zu tf, flat colour %g %g %g %g in %zu rects, covers %d, z %u/%u, blend %u/%u op %u alpha %u/%u op %u, writes alpha %u",
+                last_tex->guest_base, last_tex->width, last_tex->height, skip, empty_layer_zeroes_alpha, ps->slot_bindings.size(),
+                last_tex->flat.color[0], last_tex->flat.color[1], last_tex->flat.color[2], last_tex->flat.color[3], last_tex->flat.rects.size(),
+                covers, dc.z_enable, dc.z_write_enable, uint32_t(bc.color_srcblend), uint32_t(bc.color_destblend), uint32_t(bc.color_comb_fcn),
+                uint32_t(bc.alpha_srcblend), uint32_t(bc.alpha_destblend), uint32_t(bc.alpha_comb_fcn), uint32_t(mask.write_alpha0));
       }
       if (skip) {
         if (trace_enabled_ && !traced_) trace_lines_.emplace_back("empty layer, draw skipped:" + bound_textures);
@@ -828,6 +835,27 @@ class Deko3dCommandProcessor : public CommandProcessor {
     if (scissor.y + scissor.height > target_h) scissor.height = scissor.y < target_h ? target_h - scissor.y : 0;
     scissor = HostRect(scissor, scaled);
     dkCmdBufSetScissors(cmd, 0, &scissor, 1);
+
+    // The empty layer that only zeroes the frame's alpha (see above): a clear of alpha does the same at a fraction of
+    // the cost, when the draw is the game's whole-viewport quad (its vertex shader passes the position through) over a
+    // viewport that holds the scissor. Anything else is drawn.
+    if (empty_layer_zeroes_alpha && color && rects && index_count == 3 && !index_buffer_info && !dc.z_enable &&
+        !regs.Get<reg::RB_COLORCONTROL>().alpha_test_enable && vs->ucode_data_hash() == 0x7B9C607C9BBB2E1Aull &&
+        vs->vertex_bindings().size() == 1 && vs->vertex_bindings()[0].stride_words == 4 &&
+        std::fabs(vi.ndc_scale[0]) >= 0.999f && std::fabs(vi.ndc_scale[1]) >= 0.999f &&
+        std::fabs(vi.ndc_offset[0]) < 0.002f && std::fabs(vi.ndc_offset[1]) < 0.002f &&  // half a pixel
+        vp.x <= scissor.x && vp.y <= scissor.y && vp.x + vp.width >= scissor.x + scissor.width &&
+        vp.y + vp.height >= scissor.y + scissor.height) {
+      auto fetch = regs.GetVertexFetch(vs->vertex_bindings()[0].fetch_constant);
+      float quad[12];
+      texture_conversion::CopySwapBlock(fetch.endian, quad, memory_->TranslatePhysical(fetch.address << 2), sizeof(quad));
+      if (fetch.size * 4 >= sizeof(quad) && ::cvhd::IsViewportRect(quad)) {
+        const float zero[4] = {0, 0, 0, 0};
+        dkCmdBufClearColor(cmd, 0, DkColorMask_A, zero);
+        if (trace_enabled_ && !traced_) trace_lines_.emplace_back("empty layer, alpha cleared:" + bound_textures);
+        return true;
+      }
+    }
 
     // Fixed-function state.
     auto su = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
