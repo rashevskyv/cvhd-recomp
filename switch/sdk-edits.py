@@ -2326,4 +2326,7 @@ nx_must(_lg, _logger, NL.join([
     '    logger = std::make_shared<spdlog::logger>(name, sinks.begin(), sinks.end());',
     '  }',
     '#else', _logger + '#endif', '']))
+# The one later change of a logger's sinks (the ImGui log console, which Switch has no key to open) would race that thread.
+_sink_add = '  rex::AddSink(log_sink_);' + NL
+nx_must('src/ui/rex_app.cpp', _sink_add, '#ifndef __SWITCH__' + NL + _sink_add + '#endif' + NL)
 print('changed (45):', *changed, sep=NL + '  ')
