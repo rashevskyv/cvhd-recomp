@@ -437,5 +437,35 @@ Open points:
 - A second run of `sdk-edits.py` on an already edited SDK prints one more "anchor not found" warning (section 44 sits
   inside an older edit). Harmless unless `STRICT=1`.
 
+### 4.4 What the package A series does not prove
+
+Two Opus agents checked the pictures and attacked the claim. "60 fps reached" is **not** proven yet. Four blockers:
+
+1. Memory ran at 2131 MHz. Stock is 1331 handheld. The source is the global profile `[A111111111111111]` in
+   `sdmc:/config/sys-clk/config.ini` (all four handheld values and `docked_mem`).
+2. No docked run. No number for 1080p.
+3. The bench hardly plays. The hero stays in the first room and strikes the air. The numbers describe the start of
+   a level, not the level. No boss, crowd, death, stage end, second stage load, pause, sleep or HOME.
+4. Levels 1, 7 and 8 had one 30 s run each (a hang check). Levels 1 and 7 are as heavy as level 2 (W 44.7-44.8).
+
+Also say with any claim:
+- A new install runs at **30 fps** (`switch/host/nx_menu.cpp:31`). The player sets FRAME RATE to 60.
+- Without sys-clk the port raises the clocks to 1785 / 768 / 1600 by itself (`switch_nx.cpp`, `raise_clocks()`). No
+  build of this study was measured there.
+- Only Soma, no DLC, normal difficulty.
+- Late frames remain: 4 to 9 of 89 counted seconds hold a frame over 20 ms on levels 2 and 5, 13 of 90 on level 0.
+  Longest 34 ms.
+- The first 10 s after entry are not counted, and they are worse: the lowest second is 47-57 fps.
+- The 60 fps on level 2 needs the new lock. With all three changes off the same NRO gives 55.5.
+- The wait loop of the lock has no limit and no log line, so a lock that is never released would freeze the game
+  silently (by reading, not seen). Add one log line for a wait over 1 s in the next build.
+
+**Pictures.** No swapped, missing or flickering sprite between `all` and `base` (levels 0 and 2, shots 1.3 s apart, so
+frame-to-frame flicker cannot be seen). Treasure chests turn solid white in single shots, in both modes. This is older
+than the speed work: a crop of 2026-10-31 already has it. So it is not from P1, P1b, P1c or A. The cause is not proven
+(game effect or an old port fault; no reference picture of the original).
+Sheets: `E:\conker-data\cvhd-ab\A\picture\`.
+
 **Decisions of the owner, open.** What "stable 60" means (recommended: 98 % of the frames); one final run at the stock
-memory clock; what to give up if the sum stays short (visual shortcuts, about 96 %, or higher clocks on level 2).
+memory clock; the default FRAME RATE after that; what to give up if the sum stays short (visual shortcuts, about 96 %,
+or higher clocks on level 2).
