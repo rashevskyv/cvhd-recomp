@@ -2306,3 +2306,24 @@ _text = open(os.path.join(SDK, _xm), encoding='utf-8').read()
 if _inc not in _text:
     write(_xm, _inc + _text)
 print('changed (44):', *changed, sep=NL + '  ')
+
+# --- 45. The SDK's log file is written by its own thread. The loggers flush at info level, so each line was an SD
+# write on the thread that logged it (the GPU command thread's cp/s lines twice a second). --------------------------
+_lg = 'src/core/logging.cpp'
+_sink_inc = '#include <spdlog/sinks/rotating_file_sink.h>' + NL
+nx_must(_lg, _sink_inc, _sink_inc + _nx('#include <spdlog/async.h>'))
+_logger = '  auto logger = std::make_shared<spdlog::logger>(name, sinks.begin(), sinks.end());' + NL
+nx_must(_lg, _logger, NL.join([
+    '#ifdef __SWITCH__',
+    '  // With the log file, one spdlog thread writes and flushes: no thread that logs waits for the SD card; the',
+    '  // newest lines win. Not before: InitLogging still edits the early loggers\' sinks in place.',
+    '  std::shared_ptr<spdlog::logger> logger;',
+    '  if (g_file_sink) {',
+    '    static const auto pool = std::make_shared<spdlog::details::thread_pool>(2048, 1);',
+    '    logger = std::make_shared<spdlog::async_logger>(name, sinks.begin(), sinks.end(), pool,',
+    '                                                    spdlog::async_overflow_policy::overrun_oldest);',
+    '  } else {',
+    '    logger = std::make_shared<spdlog::logger>(name, sinks.begin(), sinks.end());',
+    '  }',
+    '#else', _logger + '#endif', '']))
+print('changed (45):', *changed, sep=NL + '  ')

@@ -8,11 +8,15 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
+#include <fcntl.h>
+#include <sys/iosupport.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 #include <switch.h>
 
+#include <rex/nx_menu.h>
 #include <rex/nx_trace.h>
 
 #include "cvhd_version.h"  // written by switch/build.sh: CVHD_VERSION, CVHD_BUILD_UTC
@@ -627,7 +631,48 @@ void print_pc_profile() {
     }
 }
 
-// The log is buffered and flushed twice a second; fsync commits it to the card (after a hang and
+// stdout and stderr are a memory buffer, so a thread that prints never waits for the SD card: fsync() on them (the
+// log thread twice a second, the fatal paths at once) writes the text to the log file. Before, the GPU command thread
+// wrote its lines to the card itself, and in some runs frames took 83 ms (console, build 891553f).
+int log_fd = -1;
+Mutex log_text_lock;
+RMutex log_file_lock;  // recursive: a fault inside log_drain must still get its report out
+// Pointers, never freed: userAppInit runs before the global constructors, the last lines come after the destructors.
+std::vector<char>* log_text = nullptr;
+std::vector<char>* log_out = nullptr;
+std::atomic<u32> log_writes{0}, log_write_max_ms{0};
+
+void log_drain() {
+    if (log_fd < 0) return;
+    rmutexLock(&log_file_lock);
+    mutexLock(&log_text_lock);
+    log_out->swap(*log_text);
+    mutexUnlock(&log_text_lock);
+    const u64 start = armGetSystemTick();
+    if (!log_out->empty()) write(log_fd, log_out->data(), log_out->size());
+    fsync(log_fd);
+    const u32 ms = u32(armTicksToNs(armGetSystemTick() - start) / 1'000'000);
+    log_writes++;
+    if (ms > log_write_max_ms) log_write_max_ms = ms;
+    log_out->clear();
+    rmutexUnlock(&log_file_lock);
+}
+
+ssize_t log_write_r(struct _reent*, void*, const char* text, size_t size) {
+    mutexLock(&log_text_lock);
+    log_text->insert(log_text->end(), text, text + size);
+    mutexUnlock(&log_text_lock);
+    return ssize_t(size);
+}
+
+int log_fsync_r(struct _reent*, void*) {
+    log_drain();
+    return 0;
+}
+
+const devoptab_t log_device = {.name = "cvhdlog", .write_r = log_write_r, .fsync_r = log_fsync_r};
+
+// The log is flushed twice a second; fsync commits it to the card (after a hang and
 // a hard reboot, a log that was only flushed ended in garbage). Every 2 s a line gives the time
 // and the memory, so a hang shows when it happened.
 void log_flush_loop(void*) {
@@ -650,6 +695,10 @@ void log_flush_loop(void*) {
                 last_swaps = swaps;
             }
             print_pc_profile();
+            std::printf("[nx] log: %u card writes in 2 s, longest %u ms\n", log_writes.exchange(0),
+                        log_write_max_ms.exchange(0));
+            // Scripted runs ask for a 5 s recording with this file (checked here, not on the GPU command thread).
+            if (unlink("sdmc:/switch/cvhd/record_now") == 0) rex_nx_debug_record_set(1);
             {
                 static unsigned reports = 0;
                 if (++reports % 15 == 0) {  // every 30 s
@@ -742,12 +791,19 @@ void open_log() {
     mkdir(kDataDir, 0777);
     char path[256];
     std::snprintf(path, sizeof(path), "%s/cvhd_log.txt", kDataDir);
-    if (std::freopen(path, "w", stdout) == nullptr) {
-        return;
-    }
-    // Buffered on the card (each flush costs); line-buffered in no-GPU runs (Eden, a host file), so
-    // an abort keeps every line.
+    // No-GPU runs (Eden, a host file) write straight to the file, line by line, so an abort keeps every line.
     const bool line_buffered = access("sdmc:/switch/cvhd/nogpu", F_OK) == 0;
+    if (line_buffered) {
+        if (std::freopen(path, "w", stdout) == nullptr) return;
+    } else {
+        log_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (log_fd < 0) return;
+        log_text = new std::vector<char>;
+        log_out = new std::vector<char>;
+        log_text->reserve(256 * 1024);
+        log_out->reserve(256 * 1024);
+        devoptab_list[STD_OUT] = devoptab_list[STD_ERR] = &log_device;
+    }
     std::setvbuf(stdout, nullptr, line_buffered ? _IOLBF : _IOFBF, 64 * 1024);
     // stderr goes to the same file, through stdout's buffer, so the lines stay in order.
     std::fclose(stderr);
@@ -1111,6 +1167,7 @@ extern "C" void userAppExit(void) {
 #endif
     std::fflush(stdout);
     fsync(fileno(stdout));
+    log_drain();  // also when stdio has closed stdout by now
 }
 
 #ifdef __SWITCH2__

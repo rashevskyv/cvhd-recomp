@@ -509,6 +509,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     present_target_ = access((debug_dir + "dk_present_rt").c_str(), F_OK) == 0;
     dump_images_ = access((debug_dir + "dk_dump").c_str(), F_OK) == 0;  // readback dumps stall the GPU: debug only
     debug_dir_ = debug_dir;
+    vblank60_ = access((debug_dir + "vblank60").c_str(), F_OK) == 0;
     ReadFpsMode();
     trace_start_ms_ = NowMs();
     trace_enabled_ = access((debug_dir + "dk_trace").c_str(), F_OK) == 0;
@@ -1342,13 +1343,12 @@ class Deko3dCommandProcessor : public CommandProcessor {
     dkCmdBufBindTextures(cmd, DkStage_Fragment, slot, &handle, 1);
   }
 
-  // The frame-rate mode, file sdmc:/switch/cvhd/fps (next to the shader dir), read at start and every 60 swaps, so it
-  // switches during a run (the user's A/B needs no build): no file or "60" = every frame drawn, presented at the next
-  // vblank; "30" = every frame drawn, presented every second vblank (the swapchain acquire paces the guest at 30 Hz);
-  // The game is time-based (Eden 0.237: 96-99% of real time at 30 and 60), so "30" is the even mode. The "30skip" mode
-  // (every second frame not drawn) was removed on 2026-11-05: on the console it showed ~20 fps (user's report).
+  // The frame-rate mode, read at start and every 60 swaps, so the menu switches it during a run: "60" = every frame
+  // drawn, presented at the next vblank; "30" = every frame drawn, presented every second vblank (the swapchain
+  // acquire paces the guest at 30 Hz). The game is time-based (Eden 0.237: 96-99% of real time at 30 and 60), so "30"
+  // is the even mode. The "30skip" mode (every second frame not drawn) was removed on 2026-11-05: on the console it
+  // showed ~20 fps (user's report). No file access here: this is the GPU command thread.
   void ReadFpsMode() {
-    if (!debug_dir_.empty() && unlink((debug_dir_ + "record_now").c_str()) == 0) rex_nx_debug_record_set(1);
     // The settings menu (nx_menu.cpp, settings.txt; the old marker file sdmc:/switch/cvhd/fps is imported
     // once when there is no settings file yet).
     const int mode = rex_nx_setting_fps_mode();
@@ -1356,9 +1356,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
     // Mode 30 also halves the guest's vblank interrupt rate (the SDK's vsync worker, sdk-edits rule 31): the game
     // starts its frames at a vblank and times them by mftb, so with 60 Hz vblanks under a 30 Hz present its frames
     // alternated 17 / 50 ms (console 0.249: 5-8 frames of 50 ms per second with the presents even) = uneven
-    // motion. The file sdmc:/switch/cvhd/vblank60 keeps the 60 Hz vblanks (the 0.249 behaviour) for an A/B.
-    const bool vblank60 = access((debug_dir_ + "vblank60").c_str(), F_OK) == 0;
-    const int divider = interval == 2 && !vblank60 ? 2 : 1;
+    // motion. The file sdmc:/switch/cvhd/vblank60 (read at start) keeps the 60 Hz vblanks (0.249) for an A/B.
+    const int divider = interval == 2 && !vblank60_ ? 2 : 1;
     if (interval == swap_interval_ && divider == rex_nx_vblank_divider && swaps_) return;
     swap_interval_ = interval;
     rex_nx_vblank_divider = divider;
@@ -2444,6 +2443,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
   }
 #endif
   uint32_t swap_interval_ = 1;    // ReadFpsMode: vblanks per presented frame
+  bool vblank60_ = false;         // file vblank60 at start
   double shown_last_ms_ = 0;      // the last present (the shown-frame intervals of the dk time/s line)
   std::vector<double> shown_ms_;
   bool dump_images_ = false;
