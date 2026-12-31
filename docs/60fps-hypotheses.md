@@ -532,3 +532,12 @@ Build R, `90 zoom`, one run per level (same clocks). Each cell: fps / frames in 
 
 Build U measures it: the present pass fetches once in handheld and skips the overlay maths outside its box; the log
 gets the present pass's own GPU time; a traced frame gets a time per draw, clear and resolve.
+
+- The two layer quads of the whole-castle view read the guest's mip level 1 (base address 0, mip addresses
+  `0x15760000` and `0x12578000`). They have their own cache keys and are not uploaded again each frame (staging
+  4-33 KB a frame in build T).
+- A review found that `dkQueuePresentImage` decompresses the whole 1920x1080 swap image after the present pass.
+  Build U times that wait as `drain` (in `dk time/s` and as `step drain`). `gpu` still includes it: the scene alone
+  is `gpu − drain`. A `drain` near 0 where the GPU idles does not mean the decompress is free.
+- The file `sdmc:/switch/cvhd/swapplain` turns the swap image compression off. Compare `present + drain` and the
+  level 2 whole-castle view with and without it.
