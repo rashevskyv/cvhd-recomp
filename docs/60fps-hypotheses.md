@@ -505,3 +505,30 @@ hang, no error line, no lock wait over 1 s, audio underruns 20-24 as in A. Logs:
 - `roam` leaves the start room on both levels, but it sees little of them: 2-3 rooms. On level 1 the hero stops at a
   wall. Both levels ended early (scene 12) with the HP falling; the log does not say why.
 - The stock-memory run moves from A to R: the control of R matches A.
+
+### 4.6 All six levels, and why the whole-castle view costs GPU time
+
+Build R, `90 zoom`, one run per level (same clocks). Each cell: fps / frames in 17 ms, % / GPU ms per frame.
+
+| level | middle view | close view | whole castle |
+|---|---|---|---|
+| 0 | 59.9 / 99.2 / 11.7 | 59.9 / 99.1 / 11.4 | 59.7 / 98.1 / 14.2 |
+| 1 | 60.0 / 99.2 / 11.3 | 60.0 / 99.2 / 10.7 | 59.9 / 99.1 / 13.1 |
+| 2 | 60.0 / 99.1 / 11.1 | 60.0 / 99.2 / 10.1 | **55.5 / 91.1 / 15.1** |
+| 5 | 60.0 / 98.8 / 10.9 | 60.0 / 99.4 / 10.4 | 59.9 / 98.8 / 13.0 |
+| 7 | 59.9 / 99.2 / 11.2 | 59.8 / 99.1 / 10.9 | **58.6 / 96.9 / 14.5** |
+| 8 | 59.9 / 99.1 / 11.0 | 60.0 / 99.3 / 10.4 | 60.0 / 98.6 / 12.1 |
+
+- **Level 2 is the weakest, not level 7** (4.5 said 7 before the other levels were measured).
+- In the whole-castle view of levels 0, 2 and 7 the GPU never idles. Between the end of one scene and the start of the
+  next lies a fixed **2.35 ms** (median equals minimum). So the scene has about 14.3 ms, not 16.67. That time is mostly
+  the present pass (inferred from the order of the commands; build U measures it).
+- **Mip maps are not the cause.** Trace build T: the sprite textures have mip filter 2 (base level only), so the game
+  itself samples no mips. In this view the game draws the castle layers from its own half-size images.
+- Level 7, middle view against whole castle (one traced frame each): sprite draws 352 and 364, **visible** 119 and 354,
+  visible sprite pixels 0.069 and 0.071 screens, vertices 27928 and 2993. The layers are three meshes in the middle
+  view and three full-screen quads in the whole-castle view; the mesh coverage is not known.
+- Candidate, not measured: a cost per visible small sprite draw (+235 draws against +3.3 ms).
+
+Build U measures it: the present pass fetches once in handheld and skips the overlay maths outside its box; the log
+gets the present pass's own GPU time; a traced frame gets a time per draw, clear and resolve.
