@@ -721,10 +721,12 @@ class Deko3dCommandProcessor : public CommandProcessor {
       uint32_t sampler = SamplerIndex(fetch, tb.fetch_instr) | (scaled_target && !lookup ? 3u : 0u);  // 3: linear min and mag
       if (FirstTime((uint64_t(info.memory.mip_address) << 32) ^ info.memory.base_address ^ 0x7465780000000000ull)) {
         // Each texture's first bind, once: what the game draws with (correlates with the uploads).
-        Log("texture at %08X: %s %ux%u %s endian %u swizzle %03X filters min %u mag %u (instr %u/%u) clamp %u/%u (%u KB) mips %u-%u at %08X%s",
+        // mip: the guest's filter between mip levels (0 point, 1 linear, 2 base level only, 3 in instr: the constant's).
+        Log("texture at %08X: %s %ux%u %s endian %u swizzle %03X filters min %u mag %u mip %u (instr %u/%u/%u) clamp %u/%u (%u KB) mips %u-%u at %08X%s",
                 info.memory.base_address, info.format_info()->name, info.width + 1, info.height + 1, info.is_tiled ? "tiled" : "linear",
-                uint32_t(fetch.endianness), fetch.swizzle, uint32_t(fetch.min_filter), uint32_t(fetch.mag_filter),
-                uint32_t(tb.fetch_instr.attributes.min_filter), uint32_t(tb.fetch_instr.attributes.mag_filter), uint32_t(fetch.clamp_x),
+                uint32_t(fetch.endianness), fetch.swizzle, uint32_t(fetch.min_filter), uint32_t(fetch.mag_filter), uint32_t(fetch.mip_filter),
+                uint32_t(tb.fetch_instr.attributes.min_filter), uint32_t(tb.fetch_instr.attributes.mag_filter),
+                uint32_t(tb.fetch_instr.attributes.mip_filter), uint32_t(fetch.clamp_x),
                 uint32_t(fetch.clamp_y), info.memory.base_size >> 10, info.mip_min_level, info.mip_max_level, info.memory.mip_address,
                 tex->from_resolve ? " (a resolve image)" : "");
       }
