@@ -573,8 +573,13 @@ fetched for the same check.
 **Resolves cost 5.1 ms of every traced frame**, and most of it copies nothing. The game clears its two effect layers
 (1024x600, twice each) and one full-screen surface and copies them before any draw: r0 1.04 ms (1920x1080), r1-r4
 0.57 ms each. Commit `8929f0e` (build V) tracks which parts of a colour image are one colour (`FlatRegion`); such a
-resolve fills its destination once and then does nothing. Build W also skips the composite draws of the two empty
-layers (PS `430B7499374DB49F`, about 0.96 ms) and adds the barriers that a review asked for.
+resolve fills its destination once and then does nothing.
+
+**Build W** added the barriers that a review asked for, and a skip of the composite draws of the two empty layers
+(PS `430B7499374DB49F`, about 0.96 ms). **The skip never fired on the console**: W's traced frames still hold both
+composite draws, and the log did not print the alpha blend factors or the flat state, so the failing term is not
+known. Build X prints every term once. The 0.96 ms is not gained yet. W on all six levels, one run each: 59.9-60.0
+fps; frames under 17.5 ms: level 0 98.9 %, 1 99.2 %, 2 98.2 %, 5 99.4 %, 7 98.8 %, 8 99.0 %.
 
 The bench never draws into the two effect layers. The paths "layer in use, then empty again" never ran on the
 console; an effect that covers the screen must be checked by eye.
