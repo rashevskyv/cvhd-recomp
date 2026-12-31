@@ -37,6 +37,9 @@ struct FlatRegion {
 
   bool Holds(const float (&c)[4], Rect r) const { return std::memcmp(c, color, sizeof(color)) == 0 && Covers(r); }
 
+  // Transparent black is the same bytes in every colour format of the backend.
+  bool ColorIsZero() const { return !color[0] && !color[1] && !color[2] && !color[3]; }
+
  private:
   bool CoveredFrom(size_t i, Rect r) const {
     if (!r.width || !r.height) return true;

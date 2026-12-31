@@ -544,7 +544,9 @@ gets the present pass's own GPU time; a traced frame gets a time per draw, clear
 
 ### 4.7 Build U: the cheaper present pass reaches the cap on levels 2 and 7
 
-`90 zoom`, same clocks as 4.6 (memory 2131 MHz, forced by sys-clk). Cells: fps / frames in 17 ms, % / GPU ms.
+`90 zoom`, same clocks as 4.6 (memory 2131 MHz, forced by sys-clk), handheld, bench start area, one run per
+configuration. Cells: fps / frames under 17.5 ms, % (a CPU-side sample) / GPU ms. The three views are the windows
+10-40 s, 40-70 s and 70-100 s; the first 10 s are not counted and are worse.
 
 | build, level | middle view | close view | whole castle |
 |---|---|---|---|
@@ -553,14 +555,21 @@ gets the present pass's own GPU time; a traced frame gets a time per draw, clear
 | U, 7 | 59.9 / 99.1 / 11.2 | 60.0 / 99.3 / 10.9 | 59.9 / 98.9 / 14.3 |
 | U `swapplain`, 7 | 60.0 / 99.2 / 11.2 | 59.9 / 98.7 / 10.9 | 59.9 / 99.0 / 14.4 |
 
-- The present pass costs 0.87 ms (1.05 ms with `swapplain`). `drain` is 0 in every run. **Do not use `swapplain`.**
-- The scene's own GPU time did not change (15.14 ms in R, 15.00 ms in U). The gain is in the present pass.
-- The whole castle of level 2 is **at the cap, with about 0.8 ms left** at memory 2131 MHz. At stock memory
-  (1331 MHz handheld) nothing is measured.
+- The present pass costs 0.87 ms (1.05 ms with `swapplain`). The decompress of a compressed swap image comes on
+  top (0.1-0.25 ms, outside the `present` stamps; `drain` shows 0.25-0.27 ms in saturated windows of level 7).
+  So `swapplain` and the compressed swap cost about the same. The switch is not needed.
+- The scene's own GPU time did not change (R 15.03 ms, U 15.00 ms on frames that start after an idle gap). The GPU
+  work after the scene fell from 2.35 to 0.90 ms.
+- At memory 2131 MHz the whole castle is **at the cap**: about 0.5-0.7 ms left on level 2, 1.1-1.3 ms on level 7.
+  At stock memory (1331 MHz handheld) nothing is measured.
 - **White chests** in U's level 2 whole-castle view: the same chest is white at one moment and normal at another in an
   older build (P1c). It is most likely the game's blink, not yet proven (build V takes a burst of screenshots).
 
 **Resolves cost 5.1 ms of every traced frame**, and most of it copies nothing. The game clears its two effect layers
 (1024x600, twice each) and one full-screen surface and copies them before any draw: r0 1.04 ms (1920x1080), r1-r4
 0.57 ms each. Commit `8929f0e` (build V) tracks which parts of a colour image are one colour (`FlatRegion`); such a
-resolve fills its destination once and then does nothing.
+resolve fills its destination once and then does nothing. Build W also skips the composite draws of the two empty
+layers (PS `430B7499374DB49F`, about 0.96 ms) and adds the barriers that a review asked for.
+
+The bench never draws into the two effect layers. The paths "layer in use, then empty again" never ran on the
+console; an effect that covers the screen must be checked by eye.

@@ -689,6 +689,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
     // scaled target sample linearly.
     const bool scaled_target = res720_ && EffectivePitch(regs.Get<reg::RB_SURFACE_INFO>()) == 1920;
     bool textures_ok = true;
+    const HostImage* last_tex = nullptr;
     for (const uint16_t tb_index : ps->slot_bindings) {
       const auto& tb = ps->texture_bindings()[tb_index];
       auto fetch = regs.GetTextureFetch(tb.fetch_constant);
@@ -703,6 +704,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
           if (MemoryChanged(*tex, c.base, c.bytes)) valid = false; else tex->checked_serial = serial_;
         }
         if (valid) {
+          last_tex = tex;
           BindFragmentTexture(cmd, tb.fetch_constant, c.handle);
           texset_key = (texset_key ^ c.base) * 0x100000001B3ull + tb.fetch_constant;
           if (tcount < 32) tnames[tcount++] = TexName{tb.fetch_constant, c.base, tex->width, tex->height};
@@ -740,6 +742,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
                 tex->from_resolve ? " (a resolve image)" : "");
       }
       DkResHandle handle = dkMakeTextureHandle(slot, sampler);
+      last_tex = tex;
       BindFragmentTexture(cmd, tb.fetch_constant, handle);
       f.texbinds[bind_key] = Frame::TexBind{tex, handle, tex->guest_base, tex->mem_bytes, tex->width, tex->height, tex->from_resolve};
       texset_key = (texset_key ^ info.memory.base_address) * 0x100000001B3ull + tb.fetch_constant;
@@ -760,6 +763,21 @@ class Deko3dCommandProcessor : public CommandProcessor {
     }
     // A draw with a missing texture would sample whatever the slot held before (noise): skip it.
     if (!textures_ok) { skipped_++; return true; }
+    // The game composites its effect layers over the frame also when nothing was drawn into them (about 1 ms of a
+    // whole-castle frame). Its copy shader over a transparent black image, blended so that a zero source keeps the
+    // target and with no depth write, changes nothing.
+    if (ps->ucode_data_hash() == 0x430B7499374DB49Full && ps->slot_bindings.size() == 1 && last_tex && last_tex->flat.ColorIsZero() &&
+        last_tex->flat.Covers({0, 0, last_tex->width, last_tex->height}) && !(dc.z_enable && dc.z_write_enable)) {
+      const auto bc = regs.Get<reg::RB_BLENDCONTROL>();
+      auto keeps = [](xenos::BlendFactor f) {
+        return f == xenos::BlendFactor::kOne || f == xenos::BlendFactor::kOneMinusSrcAlpha || f == xenos::BlendFactor::kOneMinusSrcColor;
+      };
+      if (keeps(bc.color_destblend) && keeps(bc.alpha_destblend) && bc.color_comb_fcn == xenos::BlendOp::kAdd &&
+          bc.alpha_comb_fcn == xenos::BlendOp::kAdd) {
+        if (trace_enabled_ && !traced_) trace_lines_.emplace_back("empty layer, draw skipped:" + bound_textures);
+        return true;
+      }
+    }
     phase(2);
 
     // Render targets.
@@ -1645,6 +1663,8 @@ class Deko3dCommandProcessor : public CommandProcessor {
       dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, zero);
       img->flat.Fill(zero, {0, 0, img->width, img->height});
     }
+    // A recycled image was maybe sampled earlier in this command list, and a resolve can find nothing to do here.
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
   }
 
   static uint32_t EffectivePitch(reg::RB_SURFACE_INFO surf) {
@@ -2108,6 +2128,7 @@ class Deko3dCommandProcessor : public CommandProcessor {
       if (!color_img && !depth_img) continue;
       BindTargets(cmd, color_img, depth_img);
       uint32_t w = color_img ? color_img->width : depth_img->width, h = color_img ? color_img->height : depth_img->height;
+      if (depth_img) h = std::min(h, depth_img->height);  // deko3d clips to the smaller image; flat must not record more
       if (sc.x >= w || sc.y >= h) continue;
       if (sc.x + sc.width > w) sc.width = w - sc.x;
       if (sc.y + sc.height > h) sc.height = h - sc.y;
@@ -2170,10 +2191,12 @@ class Deko3dCommandProcessor : public CommandProcessor {
     // was drawn in them: 3 of 15 ms of a whole-castle frame). The destination is filled once, then left alone.
     const ::cvhd::Rect from{x, y, w, h}, to{dx, dy, w, h};
     const char* how = "";
-    if (w && h && src->flat.Covers(from)) {
+    // A fill writes the colour, a copy the bytes: the same only for one format or for transparent black.
+    if (w && h && src->flat.Covers(from) && (src->format == dst->format || src->flat.ColorIsZero())) {
       how = ", one colour: nothing to do";
       if (!dst->flat.Holds(src->flat.color, to)) {
         how = ", one colour: filled";
+        dkCmdBufBarrier(cmd, DkBarrier_Full, 0);  // earlier draws may still read the old texels
         BindTargets(cmd, dst, nullptr);
         const DkScissor hd = HostRect({dx, dy, w, h}, dst->scaled);
         dkCmdBufSetScissors(cmd, 0, &hd, 1);
@@ -2209,8 +2232,9 @@ class Deko3dCommandProcessor : public CommandProcessor {
       char key[96];
       std::snprintf(key, sizeof(key), "resolve %u %u %u %u %u %u %08X %u %u", info.color_edram_info.base_tiles, src_pitch, x, y, w, h,
                     info.copy_dest_base, dx, dy);
-      LogOnce(key, "resolve EDRAM %u pitch %u rect %u,%u %ux%u -> %08X (%ux%u image) at %u,%u%s", info.color_edram_info.base_tiles, src_pitch,
-              x, y, w, h, info.copy_dest_base, dst->width, dst->height, dx, dy, info.IsClearingColor() ? ", then cleared" : "");
+      LogOnce(key, "resolve EDRAM %u pitch %u rect %u,%u %ux%u -> %08X (%ux%u image) at %u,%u%s, format %u", info.color_edram_info.base_tiles,
+              src_pitch, x, y, w, h, info.copy_dest_base, dst->width, dst->height, dx, dy, info.IsClearingColor() ? ", then cleared" : "",
+              uint32_t(src->format));
     }
     if (trace_enabled_ && !traced_) {
       char s[128];
