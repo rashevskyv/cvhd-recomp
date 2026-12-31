@@ -641,7 +641,10 @@ A run without it did not start.
 
 ### 7.10 Input
 
-- `switch/host/input/nx_input_driver.cpp`: the libnx pad as gamepad 0. A and B by label (since 0.327; by position before), X and Y by position: Xbox X (left) = Switch Y.
+- `switch/host/input/nx_input_driver.cpp`: the libnx pad as gamepad 0. All buttons by position: Xbox X (left) = Switch Y.
+- `switch/host/include/rex/nx_menu_ab.h`: menus read A and B exchanged (Switch A confirms). The hooks of the game's button
+  query look at the caller (`lr`), so gameplay, the button configuration and the guest DLLs read the positions. (0.353
+  and 0.409 exchanged A and B in the pad driver, so gameplay was exchanged too.)
   `+` and `-` are START and BACK. ZL and ZR are triggers. Sticks are the sticks.
 - The driver reads the current HID state at each game poll. It has no queue. Poll rate: 60 per second at 60 fps, 30 at 30 fps.
 - Rumble: the 360 left and right motors map to `HidVibrationValue` amplitudes (160 and 320 Hz) on the pads in use.
@@ -899,8 +902,9 @@ The game draws Xbox glyphs. The port draws Switch glyphs by changing the pixels 
   - `arc/font.arc` holds the convsym font (DXT1 1024x512, glyph cells 52x28 in kbf record order).
 - `switch/host/nx_glyphs.cpp` swaps the glyph cells in memory, called from the bounce copy of `XFile::Read` (sdk-edits, `xfile.cpp`).
   The data on the card stays original.
-- Swapped: `ranktex_0.dds` X and Y (12x11-block DXT3 cells) and the X/Y cells of the 4bpp pages. A and B were swapped too
-  while the pad mapped them by position (up to 0.326). Not swapped: the X and Y pages of `f_ui_equip10-13` (whole-page swaps
+- Swapped: `ranktex_0.dds` X and Y (12x11-block DXT3 cells) and the X/Y cells of the 4bpp pages. A and B are swapped
+  only in the in-game pictures: `f_ui_btn0`, and the binding pictures (hook on `sub_823E00F8`). Menu prompts keep their
+  A and B, because menus read them exchanged. Not swapped: the X and Y pages of `f_ui_equip10-13` (whole-page swaps
   need another file's content), the Help and Options controller picture.
 - A setting turns the swap off (`BUTTON ICONS`, read at start).
 - Lesson: five candidate sheets were swapped before the frame trace found the right texture. Trace the draw first.
