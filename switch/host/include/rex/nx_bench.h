@@ -28,9 +28,11 @@ struct NxBenchRequest {
   int stages[16] = {};    // suffixes
   int count = 0;
   bool lateflip = false, yield0 = false;  // A/B words (nx_trace.h), for every stage of the list
+  bool roam = false;                      // walk through the level (NxBenchRoam) instead of the walk near the start
+  bool zoom = false;                      // the next camera view every 30 s (NxBenchZoomPress)
 };
 
-// "<seconds> [@time] [lateflip] [yield0] <stage> <stage> ...", for example "90 0 1 2 5 7 8". No stage = stage 0.
+// "<seconds> [@time] [lateflip] [yield0] [roam] [zoom] <stage> ...", for example "90 0 1 2 5 7 8". No stage = stage 0.
 inline bool NxBenchParse(const char* line, NxBenchRequest& r) {
   r = NxBenchRequest{};
   char* p = nullptr;
@@ -41,9 +43,12 @@ inline bool NxBenchParse(const char* line, NxBenchRequest& r) {
     if (!*p) break;
     const size_t word = std::strcspn(p, " \t\r\n");
     const bool lateflip = word == 8 && !std::strncmp(p, "lateflip", 8), yield0 = word == 6 && !std::strncmp(p, "yield0", 6);
-    if (lateflip || yield0) {
+    const bool roam = word == 4 && !std::strncmp(p, "roam", 4), zoom = word == 4 && !std::strncmp(p, "zoom", 4);
+    if (lateflip || yield0 || roam || zoom) {
       r.lateflip |= lateflip;
       r.yield0 |= yield0;
+      r.roam |= roam;
+      r.zoom |= zoom;
       p += word;
       continue;
     }
@@ -74,11 +79,39 @@ inline int NxBenchIndex(int suffix) {
 // The request for the runs after this one; false = this was the last stage.
 inline bool NxBenchRest(const NxBenchRequest& r, long long now, char* out, size_t size) {
   if (r.count < 2) return false;
-  int n = std::snprintf(out, size, "%u @%lld%s%s", r.seconds, now, r.lateflip ? " lateflip" : "",
-                        r.yield0 ? " yield0" : "");
+  int n = std::snprintf(out, size, "%u @%lld%s%s%s%s", r.seconds, now, r.lateflip ? " lateflip" : "",
+                        r.yield0 ? " yield0" : "", r.roam ? " roam" : "", r.zoom ? " zoom" : "");
   for (int i = 1; i < r.count; i++) n += std::snprintf(out + n, size - n, " %d", r.stages[i]);
   return true;
 }
+
+struct NxBenchMove {
+  int dir = 0;  // -1 left, 0 stand, +1 right
+  bool jump = false, blow = false;
+};
+
+// The roam walk (word "roam"), ms = since the stage was entered, stage = its file suffix. There is no position feedback,
+// so the schedule is fixed: walk without blows (a ground blow stops the walk: the hero of the other walk stays in the
+// first room), jump and double jump, blow in the air only; a climb block of short legs both ways; clear the enemies.
+inline NxBenchMove NxBenchRoam(uint64_t ms, int stage) {
+  const int d = stage == 1 ? -1 : 1;  // chapter 2 starts at the right end of its floor
+  const auto hop = [](uint64_t t, int dir) {  // 2 s
+    t %= 2000;
+    return NxBenchMove{dir, t < 350 || (t >= 450 && t < 800), t >= 900 && t < 1000};
+  };
+  if (ms < 3000) return {d};
+  if (ms < 45000) return hop(ms - 3000, d);
+  const uint64_t t = (ms - 45000) % 77000;
+  if (t < 4000) return {d};  // through low doors, into openings
+  if (t < 28000) return hop(t - 4000, (t - 4000) / 4000 % 2 ? -d : d);
+  if (t < 31000) return {0, false, (t - 28000) % 400 < 100};
+  if (t < 71000) return hop(t - 31000, d);
+  return hop(t - 71000, -d);  // out of a dead corner
+}
+
+// The right stick's press (word "zoom"): the game's next camera view at 40 s and then every 30 s. With the 10 s warm-up
+// a 90 s run has 30 s in each of the three views.
+inline bool NxBenchZoomPress(uint64_t ms) { return ms >= 40000 && (ms - 40000) % 30000 < 200; }
 
 enum class NxBenchKey { None, Start, A, B, Up, Down };
 

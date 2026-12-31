@@ -6,6 +6,7 @@
 // in the same three steps as __wrap_rmutexLock (switch_compat.c): spin 20 us, yield with core migration up to 500 us,
 // then sleep 20 us in a loop.
 #include <cstdint>
+#include <cstdio>
 #ifdef __SWITCH__
 #include <switch.h>
 extern "C" void rex_nx_waited_add(unsigned long long ticks);  // switch_nx.cpp: a wait is not work
@@ -14,6 +15,8 @@ extern "C" void rex_nx_waited_add(unsigned long long ticks);  // switch_nx.cpp: 
 #include <thread>
 #endif
 
+inline uint32_t g_nx_lock_stuck;  // waits over 1 s: a lock that nobody releases freezes the game with no other sign
+
 inline void nx_guest_lock(uint32_t* word) {
   constexpr uint32_t kHeld = 0x01000000u;  // guest 1
   uint32_t expected = 0;
@@ -21,20 +24,27 @@ inline void nx_guest_lock(uint32_t* word) {
 #ifdef __SWITCH__
   const uint64_t t0 = armGetSystemTick();
   const auto waited = [t0] { return armGetSystemTick() - t0; };
-  constexpr uint64_t kSpin = 384, kYield = 9600;  // 20 us and 500 us at 19.2 MHz
+  constexpr uint64_t kSpin = 384, kYield = 9600, kStuck = 19200000;  // 20 us, 500 us and 1 s at 19.2 MHz
 #else
   const auto t0 = std::chrono::steady_clock::now();
   const auto waited = [t0] {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
   };
-  constexpr uint64_t kSpin = 20, kYield = 500;
+  constexpr uint64_t kSpin = 20, kYield = 500, kStuck = 1000000;
 #endif
+  bool said = false;
   for (;;) {
     if (__atomic_load_n(word, __ATOMIC_RELAXED) == 0) {
       expected = 0;
       if (__atomic_compare_exchange_n(word, &expected, kHeld, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) return;
     }
     const uint64_t w = waited();
+    if (!said && w > kStuck) {
+      said = true;
+      __atomic_add_fetch(&g_nx_lock_stuck, 1, __ATOMIC_RELAXED);
+      std::printf("[nx] guest spin lock: a wait is over 1 s (word %p)\n", static_cast<void*>(word));
+      std::fflush(stdout);
+    }
 #ifdef __SWITCH__
     if (w < kSpin) {
       __asm__ volatile("yield");

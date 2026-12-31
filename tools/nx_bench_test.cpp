@@ -17,6 +17,22 @@ int main() {
   assert(NxBenchParse(rest, r) && r.lateflip && r.yield0 && r.count == 1 && r.stages[0] == 1);
   assert(NxBenchParse("90 0", r) && !r.lateflip && !r.yield0 && !NxBenchParse("90 yield 0", r));
   assert(NxBenchIndex(0) == 0 && NxBenchIndex(5) == 3 && NxBenchIndex(8) == 5);
+  assert(NxBenchParse("90 roam 0 1", r) && r.roam && r.count == 2);
+  assert(NxBenchRest(r, 1000, rest, sizeof(rest)) && !std::strcmp(rest, "90 @1000 roam 1"));
+  assert(NxBenchParse(rest, r) && r.roam && !r.zoom && NxBenchParse("90 0", r) && !r.roam && !r.zoom);
+  assert(NxBenchParse("90 zoom roam 0 1", r) && r.zoom && r.roam);
+  assert(NxBenchRest(r, 1000, rest, sizeof(rest)) && !std::strcmp(rest, "90 @1000 roam zoom 1"));
+  // the roam walk: both ways, more of it away from the start, chapter 2 mirrored, a blow only when standing or in the air
+  int away = 0, back = 0, jumps = 0;
+  for (uint64_t ms = 0; ms < 200000; ms += 50) {
+    const NxBenchMove m = NxBenchRoam(ms, 0), mirrored = NxBenchRoam(ms, 1);
+    assert(m.dir >= -1 && m.dir <= 1 && mirrored.dir == -m.dir && mirrored.jump == m.jump);
+    assert(!(m.blow && m.jump));
+    away += m.dir > 0, back += m.dir < 0, jumps += m.jump;
+  }
+  assert(back > 0 && away > 3 * back && jumps > 0);
+  assert(!NxBenchZoomPress(0) && NxBenchZoomPress(40000) && !NxBenchZoomPress(40200) && NxBenchZoomPress(70100) &&
+         NxBenchZoomPress(100000));
 
   // page 40 from the top: four downs, then A
   int row = 0, downs = 0;

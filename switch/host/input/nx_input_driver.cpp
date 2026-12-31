@@ -63,6 +63,7 @@ struct Bench {
   uint64_t seen_ms = 0, press_ms = 0;
   NxBenchKey key = NxBenchKey::None;
   int downs = 0;
+  bool view_down = false;  // word "zoom": the right stick is held
   // the frames, written by the sampler thread while `measure` is set, read after it ended
   Thread sampler;
   bool sampling = false;
@@ -207,9 +208,19 @@ uint16_t BenchPad(int16_t* lx) {
     }
     g_bench.measure = in > kWarmupMs;
     if (in > kWarmupMs + g_bench.request.seconds * 500ull) rex_nx_trace_arm(200);  // once, mid-run
+    const uint16_t view = g_bench.request.zoom && NxBenchZoomPress(in) ? X_INPUT_GAMEPAD_RIGHT_THUMB : 0;
+    if (view && !g_bench.view_down)
+      std::printf("[nx] bench: next camera view at %llu s\n", (unsigned long long)(in / 1000));
+    g_bench.view_down = view != 0;
+    if (g_bench.request.roam) {
+      const NxBenchMove m = NxBenchRoam(in, stage);
+      *lx = int16_t(m.dir * 32767);
+      return view | (m.dir < 0 ? X_INPUT_GAMEPAD_DPAD_LEFT : m.dir > 0 ? X_INPUT_GAMEPAD_DPAD_RIGHT : 0) |
+             (m.jump ? X_INPUT_GAMEPAD_A : 0) | (m.blow ? X_INPUT_GAMEPAD_X : 0);
+    }
     // Every 6 s: a walk of 2.5 s with a jump (two to the right, one back), then blows; blows on the walk too.
     const uint64_t t = in % 6000;
-    const uint16_t blow = (in / 150) % 2 ? X_INPUT_GAMEPAD_X : 0;
+    const uint16_t blow = view | ((in / 150) % 2 ? X_INPUT_GAMEPAD_X : 0);
     if (t >= 2500) return blow;
     const bool back = (in / 6000) % 3 == 2;
     *lx = back ? -32767 : 32767;  // the stick and the d-pad: the navigation notes walk with the d-pad
