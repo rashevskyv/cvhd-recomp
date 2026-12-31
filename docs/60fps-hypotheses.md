@@ -664,4 +664,10 @@ console; an effect that covers the screen must be checked by eye.
   the Z runs that day, but the single dropped frames did, and they are gone too.
 - Card writes of the log thread after level entry: 10 to 35 ms at most. Before the level they reached 148 ms. The log
   files have as many lines as with Z, so the async SDK log lost none.
-- Not measured: levels 0, 2, 7, 8 with AB (queued), memory 1600 with AB, docked 1080p.
+- Levels 0, 2, 7 and 8 with AB, one launch each, same clocks: 60.0 fps, 99.1 to 99.5 % of the frames in 17 ms,
+  longest 17 to 18 ms. So all six levels have no dropped frame in the measured 90 s.
+- The first 12 s after level entry are outside that measure. With AB they hold 60.0 fps and 17 to 18 ms on levels 0,
+  2, 5, 7 and 8. Level 1 still has one second there with a 49 to 66 ms frame (3 of 3 launches; Z had 33 to 50 ms).
+  The log of that second shows many textures used for the first time. Cause not measured.
+- What this does not show: the bench walks and strikes near the start of a level. It meets no boss and no crowd
+  deeper in the level. Memory 1600 MHz with AB and docked 1080p are not measured.
