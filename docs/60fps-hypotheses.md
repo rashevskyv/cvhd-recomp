@@ -653,5 +653,15 @@ console; an effect that covers the screen must be checked by eye.
 - Review (Opus, three agents) found no blocker. The log worker runs at priority 0x3B and cannot preempt the GPU
   command thread (0x28). Still on that thread, older than this change: the first use of each shader reads its file
   (`LoadDksh`), and closing the settings menu writes `settings.txt` under the mutex the present pass takes.
-- Gate: a launch in which the card is slow (`longest` 50 ms or more) and no frame over 34 ms. Build Z is run again
-  the same day (levels 1 and 5) to show whether the card is slow at all.
+- Console, the same day, `90 zoom`, levels 1 and 5, CPU 1020 / GPU 307 / memory 2131 MHz:
+
+| build | launches | fps mean | frames in 17 ms | longest frame | 1 s windows with a frame over 20 ms |
+|---|---|---|---|---|---|
+| Z (`891553f`) | 4 | 60.0 | 98.7 to 99.3 % | 33 to 34 ms | 29 of 419 |
+| AB (`971f72d`) | 6 | 60.0 | 99.1 to 99.9 % | 17 to 18 ms | 4 of 627 |
+
+- So AB dropped no frame in six 90 s runs; every Z run dropped at least one. The long 83 ms frames did not come in
+  the Z runs that day, but the single dropped frames did, and they are gone too.
+- Card writes of the log thread after level entry: 10 to 35 ms at most. Before the level they reached 148 ms. The log
+  files have as many lines as with Z, so the async SDK log lost none.
+- Not measured: levels 0, 2, 7, 8 with AB (queued), memory 1600 with AB, docked 1080p.
