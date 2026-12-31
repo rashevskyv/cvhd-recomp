@@ -347,7 +347,7 @@ thread. The share of frames is the bench line `<=17 ms`.
 **P1c passes the H13 gate.** Against the same NRO with the old rule, W is 3.6 core-ms less on level 0 and 3.9 on level 2.
 The new rule stays the default. 18 screenshots show no difference in shapes and effects; hair, cloth and chains are too
 small at this camera to judge. One old-rule shot of level 2 (70 s) shows the chest as a white shape with the chest's
-outline: most likely the game's own flash. The audio counter has 16-24 underruns in every log, P1b too; all of them are
+outline: probably the game's own flash, not checked. The audio counter has 16-24 underruns in every log, P1b too; all of them are
 from the start and the counter does not move during play. Sampled runs (levels 0 / 2): new 59.9 / 56.0 fps, old
 59.7 / 50.4.
 
@@ -400,6 +400,14 @@ the 10 ms convoys must go.
 
 Gate for A1 + A2 together: level 2 at 97 % or more in two runs, mean 16.8 ms or less, longest frame 35 ms or less
 (target). Stop and measure before B.
+
+How the trace gates are counted (the same way for every claim order; one trace is 198 frames):
+- Convoy: overlapping worker jobs that take over 4 ms of wall time and under 2.5 ms on a core, merged into one group of
+  7 ms or longer. Level 2 traces of P1b and P1c have 3-10.
+- Draw tail: end of the last draw chunk of the last worker, minus the same end of the second-last worker. P1c gives
+  1.47-1.61 ms on level 2 and 0.14-0.16 ms on level 0.
+- W of a build with the native lock is not comparable with W of the game's lock: the new lock counts its sleeps as
+  waiting. Judge package A on the share of frames, the mean and longest frame, and the convoys.
 
 **Package A, code and review (not yet on the console).** `3d3c1cb` (lock, batch order), `76884bd` (bitmap). Off files:
 `slowlock`, `oldorder`, `oldpages`; `checkpages` compares both page searches. Tests: hook differential test on aarch64,
