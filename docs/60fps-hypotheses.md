@@ -541,3 +541,26 @@ gets the present pass's own GPU time; a traced frame gets a time per draw, clear
   is `gpu − drain`. A `drain` near 0 where the GPU idles does not mean the decompress is free.
 - The file `sdmc:/switch/cvhd/swapplain` turns the swap image compression off. Compare `present + drain` and the
   level 2 whole-castle view with and without it.
+
+### 4.7 Build U: the cheaper present pass reaches the cap on levels 2 and 7
+
+`90 zoom`, same clocks as 4.6 (memory 2131 MHz, forced by sys-clk). Cells: fps / frames in 17 ms, % / GPU ms.
+
+| build, level | middle view | close view | whole castle |
+|---|---|---|---|
+| U, 2 | 59.9 / 99.3 / 11.1 | 59.9 / 99.2 / 10.1 | 60.0 / 99.3 / 15.0 |
+| U `swapplain`, 2 | 59.9 / 99.2 / 11.1 | 59.9 / 99.4 / 10.1 | 60.0 / 99.3 / 15.0 |
+| U, 7 | 59.9 / 99.1 / 11.2 | 60.0 / 99.3 / 10.9 | 59.9 / 98.9 / 14.3 |
+| U `swapplain`, 7 | 60.0 / 99.2 / 11.2 | 59.9 / 98.7 / 10.9 | 59.9 / 99.0 / 14.4 |
+
+- The present pass costs 0.87 ms (1.05 ms with `swapplain`). `drain` is 0 in every run. **Do not use `swapplain`.**
+- The scene's own GPU time did not change (15.14 ms in R, 15.00 ms in U). The gain is in the present pass.
+- The whole castle of level 2 is **at the cap, with about 0.8 ms left** at memory 2131 MHz. At stock memory
+  (1331 MHz handheld) nothing is measured.
+- **White chests** in U's level 2 whole-castle view: the same chest is white at one moment and normal at another in an
+  older build (P1c). It is most likely the game's blink, not yet proven (build V takes a burst of screenshots).
+
+**Resolves cost 5.1 ms of every traced frame**, and most of it copies nothing. The game clears its two effect layers
+(1024x600, twice each) and one full-screen surface and copies them before any draw: r0 1.04 ms (1920x1080), r1-r4
+0.57 ms each. Commit `8929f0e` (build V) tracks which parts of a colour image are one colour (`FlatRegion`); such a
+resolve fills its destination once and then does nothing.
