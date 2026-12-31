@@ -567,8 +567,9 @@ configuration. Cells: fps / frames under 17.5 ms, % (a CPU-side sample) / GPU ms
 
 **Late frames** (about 0.5 % in U and V) are single frames. They do not follow the GPU time or the draw load of their
 second. In the seven frame-chain traces of package A (200 frames each), two frames took 33 ms. In both, the command
-thread was off the CPU for 11-13 ms outside a traced wait; what it waits for is not known. Build W's traces are
-fetched for the same check.
+thread was off the CPU for 11-13 ms outside a traced wait; what it waits for is not known. In build W's six traces
+(198 frames each), 2 of 1188 frames take over 17.5 ms: 20.4 and 21.0 ms, each followed by a 12.6-13.7 ms frame.
+Build Y, levels 2 and 7: 1 of 396 (18.7 ms, then 14.7 ms).
 
 **Resolves cost 5.1 ms of every traced frame**, and most of it copies nothing. The game clears its two effect layers
 (1024x600, twice each) and one full-screen surface and copies them before any draw: r0 1.04 ms (1920x1080), r1-r4
@@ -583,3 +584,25 @@ fps; frames under 17.5 ms: level 0 98.9 %, 1 99.2 %, 2 98.2 %, 5 99.4 %, 7 98.8 
 
 The bench never draws into the two effect layers. The paths "layer in use, then empty again" never ran on the
 console; an effect that covers the screen must be checked by eye.
+
+### 4.8 Builds X and Y: an empty layer becomes an alpha-only clear
+
+- X printed the terms. The composite blends colour with SrcAlpha / InvSrcAlpha and alpha with One / Zero. An empty
+  layer keeps the colour, but it sets the target's alpha to 0. The draw does work, so W was right not to skip it.
+- Y (`8a7c597`) clears only the alpha channel instead, when the three vertices cover the viewport (`IsViewportRect`).
+- Gate on level 7: the traced frame has two `empty layer, alpha cleared` lines; the front picture matches X.
+- GPU ms per frame, W then Y, one run each:
+
+| level | middle view | close view | whole castle |
+|---|---|---|---|
+| 2 | 7.73, 7.34 | 6.70, 6.31 | 11.77, 11.25 |
+| 7 | 7.88, 7.49 | 7.51, 7.10 | 10.99, 10.60 |
+
+- So Y saves 0.4-0.5 ms of GPU time. Frames in 17 ms (whole run): level 2 98.2 then 99.2 %, level 7 98.8 then 98.9 %.
+  One run each does not show a change in stability. Fps mean 59.9 on levels 2 and 7 and in `120 roam 0`.
+- CPU times did not change.
+- Picture: the zoom shots show the same layers and effects as W; roam on level 0 shows no black area or lost effect.
+  Some shots show chests as white squares. Base build A shows the same, so these changes did not cause it.
+- Not run on Y: levels 1, 5, 8, and 1080p docked. "Layer in use, then empty again" still never ran on the console.
+- A `dk_trace` run holds the picture still for about a minute while it writes 200+ images. Tell the user first: on Y's
+  first run it looked like a hang and the game was closed.
