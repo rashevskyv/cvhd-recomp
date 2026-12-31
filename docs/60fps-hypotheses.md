@@ -648,7 +648,10 @@ console; an effect that covers the screen must be checked by eye.
 - Fix (`c7b7a56` and the next commit): stdout and stderr are a memory buffer that the log thread writes and fsyncs
   twice a second; the SDK's file loggers are spdlog async loggers; `vblank60` is read once at start and
   `record_now` by the log thread. The log thread prints `[nx] log: N card writes in 2 s, longest M ms`.
-- What the fix gives up: the SDK log's lines still in the queue are lost at a fault or a quick exit; the ImGui log
-  console gets no lines on Switch.
+- What the fix gives up: the SDK log's lines still in the queue can be lost at a fault (the crash paths wait 100 ms
+  for them); the ImGui log console gets no lines on Switch.
+- Review (Opus, three agents) found no blocker. The log worker runs at priority 0x3B and cannot preempt the GPU
+  command thread (0x28). Still on that thread, older than this change: the first use of each shader reads its file
+  (`LoadDksh`), and closing the settings menu writes `settings.txt` under the mutex the present pass takes.
 - Gate: a launch in which the card is slow (`longest` 50 ms or more) and no frame over 34 ms. Build Z is run again
   the same day (levels 1 and 5) to show whether the card is slow at all.
